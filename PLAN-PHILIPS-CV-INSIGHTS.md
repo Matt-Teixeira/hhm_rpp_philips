@@ -763,6 +763,15 @@ refused folders that **do** close real gaps (their covered rows are edge overlap
 other 26 have no intact zip (the 45 were every intact zip since 2026-05; §7.10 C4). SME20596
 `daily_2026_08_05` is not a gap.
 
+**The 4 held-back folders loaded (you, 2026-11-30):** `ddbea88` adds `--allow-covered <list>` (up to
+50% already covered, for listed folders only; tests in `tooling/__tests__/cv_backfill_guard.test.js`).
+Promoted `DEV` → `STAGING` → `PROD` and pulled on prod (tooling and docs only; the live parser files
+byte-identical to `bda000d`). `DRY_RUN` and `--apply` with `cv1b/backfill_allow_covered_4.tsv`:
+6,562 rows, 0 refused; in the DB each folder = its records, ids contiguous, 0 null datetimes, 0
+`U+FFFD` (`sql/70` → `out/70`). **Gaps left since 2026-05-01: 26, none of them recoverable**
+(`out/71_backfill_final_gaps.tsv`). **Backfill DONE: 44 folders, 366,347 rows**; SME20596
+`daily_2026_08_05` not loaded (already in, 99.8%).
+
 ---
 
 ## 8. CV-1 schema and CV-2 extract: design (drafted 2026-11-30, read-only; for review)
