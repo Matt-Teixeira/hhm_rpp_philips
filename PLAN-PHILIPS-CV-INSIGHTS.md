@@ -726,7 +726,7 @@ You promoted `bda000d` (`DEV` → `STAGING` → `PROD`) and pulled at **14:03:15
 
 ## 8. CV-1 schema and CV-2 extract: design (drafted 2026-11-30, read-only; for review)
 
-**Status:** Q25–Q31 AGREED 2026-11-30 (§8.8); Codex round 1 answered and Q32–Q35 AGREED, body revised to match (§8.9); round 2 next. A design for Codex to review while CV-1b runs its 5 clean days (you chose to plan in
+**Status:** Q25–Q31 AGREED 2026-11-30 (§8.8); Codex round 1 answered and Q32–Q35 AGREED (§8.9); Codex round 2 answered, Q36–Q38 AGREED, body revised to match, **review closed** after the measurement (§8.10). A design for Codex to review while CV-1b runs its 5 clean days (you chose to plan in
 parallel, 2026-11-30). **The gate is unchanged:** no CV-1 or CV-2 code, migration or grant before
 day 2's 5 clean days and the backfill (§7.11). Evidence: `~/philips_cv_evidence/sql/60`, `61` →
 `out/60_cv12_design_facts.tsv`, `out/61_segment_shape.tsv` (read-only, counts only). It builds on
@@ -755,13 +755,14 @@ migrations 007 and 009, `insight/cv/`, `insight/mri/`).
 
 | Object | What |
 |---|---|
-| `insight.philips_cv_facts` (+ id sequence, 2 indexes) | One row per **counted occurrence × metric × dim** (§8.4). Columns: `system_id`, `host_local` (device wall clock = `host_date + host_time`), `event_hash` (bytea, §8.4), `occurrence` (int ≥ 1), `metric_key` (FK `metric_catalog`), `dim`, `code_key` (text: the `technical_event_id`, or `os:<source>` for uncoded rows), `error_type` (`Error` / `Warning` / `Information` / NULL), `value_num`, `rule_version`, `source_id` + `source_capture_datetime` (the first source row seen for it, no FK; internal only), `extracted_at`. **Unique key** `(system_id, host_local, event_hash, occurrence, metric_key, dim)`: one report emits 19 `pcv.tube_counter` dims and up to 2 `pcv.inventory` dims (round 1, P1-1). `CHECK (metric_key LIKE 'pcv.%')`, `CHECK (occurrence >= 1)`. **Partitioned by month on `host_local`, 2026-05 … 2028-12, no default** (as MRI): a fact outside is skipped and counted. **No text column:** no description, no memo, no `attrs` (§8.6) |
-| `insight.philips_cv_exports` | One row per export group read, key `(system_id, capture_datetime)`: `rows_read`, `max_id`, `stretches`, `copies` (stretches taken as copies), `non_copy_rises` (rises whose stretch added rows, §8.4), `skipped` (jsonb counts: no time, before 2026-05-01, outside partitions, lod), `rule_version`, `extracted_at`. Not partitioned (a few thousand rows a year). The reconciliation (§8.4) compares it with the source |
-| `insight.philips_cv_export_spans` | **The coverage source** (§2 item 5; round 1, P2-6): one row per stretch, `(system_id, capture_datetime, stretch)` → `lo`, `hi` (device wall clock, clipped to device days ≥ 2026-05-01). CV-3 builds covered days from the **union of spans**, never from one window per group, and derives **edge-only seconds** (a span's `lo` or `hi` that lies strictly inside no other span) for the accuracy count (Q32) |
+| `insight.philips_cv_facts` (+ id sequence, 2 indexes) | One row per **counted occurrence × metric × dim** (§8.4). Columns: `system_id`, `host_local` (device wall clock = `host_date + host_time`), `event_hash` (bytea, §8.4), `occurrence` (int ≥ 1), `metric_key` (FK `metric_catalog`), `dim`, `code_key` (text: the `technical_event_id`, or `os:<source>` for uncoded rows), `error_type` (`Error` / `Warning` / `Information` / NULL), `value_num`, `status` (its second's counting status: `exact` / `resolved` / `added` / `split` / `edge`, §8.4, Q36), `rule_version`, `source_id` + `source_capture_datetime` (a source row of the view it came from, no FK; internal only), `extracted_at`. **Unique key** `(system_id, host_local, event_hash, occurrence, metric_key, dim)`: one report emits 19 `pcv.tube_counter` dims and up to 2 `pcv.inventory` dims (round 1, P1-1). A system-day's facts are **rebuilt** when a new view of that day arrives (Q37), not only added to. `CHECK (metric_key LIKE 'pcv.%')`, `CHECK (occurrence >= 1)`. **Partitioned by month on `host_local`, 2026-05 … 2028-12, no default** (as MRI): a fact outside is skipped and counted. **No text column:** no description, no memo, no `attrs` (§8.6) |
+| `insight.philips_cv_exports` | One row per export group read, key `(system_id, capture_datetime)`: `rows_read`, `max_id`, `stretches`, `days_touched`, `skipped` (jsonb counts: no time, before 2026-05-01, outside partitions, lod, frozen day), `rule_version`, `extracted_at`. Not partitioned (a few thousand rows a year). The reconciliation (§8.4) compares it with the source |
+| `insight.philips_cv_export_spans` | **The coverage source** (§2 item 5; round 1, P2-6): one row per stretch, `(system_id, capture_datetime, stretch)` → `lo`, `hi` (device wall clock, clipped to device days ≥ 2026-05-01), `id_lo`, `id_hi`. CV-3 builds covered days from the **union of spans**, never from one window per group. The extract maps a source row to its stretch through `id_lo` / `id_hi` when it rebuilds a day (Q37) |
+| `insight.philips_cv_days` | One row per `(system_id, local_day)` the extract has built: seconds per status (`n_exact`, `n_resolved`, `n_added`, `n_split`, `n_edge`), `views`, `frozen` (+ `frozen_touches`), `rule_version`, `rebuilt_at`. **The accuracy source** for CV-3 and the viewer (Q36) |
 | `insight.philips_cv_daily` | As `ge_mri_daily`: `(system_id, local_day, metric_key, dim)` → `n` (> 0), `value_sum / min / max / last`, `first_at / last_at`; `pcv.%` CHECK. Built in CV-3; created here so CV-1 is one migration, as GE |
 | `insight.philips_cv_codes` | As `ge_mri_codes`: `code_key` → normalised category (Q21), group, error type, **label: fail closed** (Q35): the reviewed label from the codes plan (built into `rules.js`), else `<group> code <n>`; **never text taken from the data**. `n`, `systems`, first / last seen, `rule_version` |
 | `insight.metric_catalog` rows | **17 `pcv.*` rows** (codes plan §1: key, label, unit, category = group, value kind, `customer_visible` false, `rule_version` 1). In the migration, not upserted at run time (Q26, an ownership choice) |
-| Grants | `insight_writer`: DML on the five tables, USAGE / SELECT on the sequence. **You run separately:** `GRANT SELECT ON log.philips_cv_eventlog, public.logfile_event_history_metadata TO insight_writer` |
+| Grants | `insight_writer`: DML on the six tables, USAGE / SELECT on the sequence. **You run separately:** `GRANT SELECT ON log.philips_cv_eventlog, public.logfile_event_history_metadata TO insight_writer` |
 | Not in 010 | `api.philips_cv_*` views and the runner scope (CV-6, Q25); `finding_catalog` rows (CV-4, by a later migration); a clock table (CV-3 decides, as GE) |
 
 **Tests (no DB, `node --test migrations/test`):** 010 creates exactly its objects; the only rows it
@@ -787,42 +788,73 @@ unchanged. **Rehearsal:** a local PostgreSQL 14 throwaway DB with the real runne
 
 ### 8.4 CV-2: the extract (`hhm_rpp_philips/insight/philips_cv/`)
 
-**Event identity** (Q32; refines §2 item 4; round 1, P2-1 and P2-2):
+**Event identity** (Q32, Q38; refines §2 item 4; round 1, P2-1 and P2-2; round 2, P2-1):
 - `event_hash = sha256` of the normalised tuple `(system_id, host_date, host_time, error_type,
   num_1, technical_event_id, normCategory(category), norm(description), channel_id, module, source,
-  line)`, plus `norm(message)` for uncoded rows, plus, **for the 3 memo codes only**, a digest of the
-  rule's typed output (the counters with their unit hash, the serial hashes, the tube type);
+  line)`, plus `norm(message)` for uncoded rows;
 - `norm` maps every character outside printable ASCII (including `�`) to `?`, collapses white
   space and trims;
-- **out of the identity:** raw memo (masked `Set*` values after day 2, I2 bytes before), and
-  `subsystem_number` and `thread_name` (I2 lost both in old rows). Two events that differ only in
-  those fields count as two occurrences of one identity;
-- different typed memo output ⇒ different identity, so an occurrence number always carries the same
-  payload (P2-2);
+- **out of the identity:** raw memo (masked `Set*` values after day 2, I2 bytes before), the typed
+  memo output (Q38), and `subsystem_number` and `thread_name` (I2 lost both in old rows). Two events
+  that differ only in those fields count as two occurrences of one identity;
+- **memo reports (Q38; the 3 memo codes only):** each row carries its typed output (dim → value:
+  counters with their unit hash, serial hashes, tube type). Within one `(system, second, identity)`,
+  all outputs from all views are grouped into **reports**, fullest first (most dims, then a fixed
+  canonical order): an output joins the first report it agrees with on every dim both hold, else it
+  starts a new report. A report's facts are the union of its outputs, so the fuller copy wins (an old
+  copy truncated by I2 is contained in the new one: one report, 19 facts). Different values for the
+  same dim ⇒ two reports. Counting (below) uses `(identity, report)`;
 - **to verify before it is relied on:** that `message` on uncoded rows, and every field in the tuple,
   is set the same by the old and the new parser (compatibility fixtures with the known I2 loss, §8.5).
 
-**Stretches, views and counting** (Q32, Q33; replaces the 1 h segments; round 1, P2-2 and P2-3):
+**Stretches, views and counting** (Q36; replaces Q33's copy test and the across-group `max`; round 2,
+P2-2, P2-3, P2-4):
 - an export group is read in id order (= file order) and cut into **stretches** at every point where
-  device time goes **up**. Each stretch runs newest-first. Its first and last second may be cut
-  (**edge** seconds); the seconds between are **whole**;
-- **copy or not, by content (Q33):** a stretch is compared with what the group already holds at the
-  **whole seconds both share**. Equal multisets of identities at every such second ⇒ a **copy**
-  (a doubled export, I4c, or a second file in the same capture); any difference ⇒ **not a copy**
-  (a clock stepped back, an out-of-order write), and its rows **add** to the group's counts.
-  With no whole second in common, the stretch is kept as a separate view (max). Counted in
-  `copies` / `non_copy_rises`;
-- within a group: identity counts = sum over non-copy stretches, max over copies. Across groups
-  (separate exports of one log): **max** per identity and second;
-- facts are `occurrence = 1 … count`. Every export only **adds** occurrence numbers, so order
-  doesn't matter, a re-read adds nothing, and the 45-zip backfill fills only what is missing;
-- **accuracy contract (Q32):** the count is **exact** for a second that some view holds whole (all
-  whole views of one second are copies of one snapshot). A second only ever seen at an edge gets a
-  **lower bound** (A+B / B+C gives 2, not 3). CV-3 counts edge-only seconds per day from the spans,
-  and the viewer shows them. Whole views that disagree are measured by `verify.js` (dry run) and by
-  the reconciliation while the months are attached, not assumed away;
-- **documented limit:** a clock step whose repeated seconds hold identical content is taken as a
-  copy (real repeats counted once). Nothing in the source can tell them apart.
+  device time goes **up**. Each stretch runs newest-first;
+- a **view** of a second `s` is one stretch, from any group, whose `[lo, hi]` contains `s`: **whole**
+  if `lo < s < hi`, **edge** if `s` is its `lo` or `hi`. Its content is the multiset of identities it
+  holds at `s`, possibly empty. **Every view is treated the same way, whatever group it came from**,
+  so the count doesn't depend on how files were packaged into captures;
+- **count** per identity at `s` = the larger of (the sum over the distinct **maximal** whole contents,
+  maximal = not strictly contained in another whole content) and (the largest edge content).
+  Nested whole views are one snapshot seen more or less completely (copies, a copy with delayed
+  rows, an old-parser loss): the largest is taken. Whole views that are **not nested** (`{X,Y}` vs
+  `{X,Z}`) are two real periods: they add. The count is a function of the **set** of views, so
+  arrival order doesn't matter;
+- **status** of `s`, stored on its facts and counted per day in `philips_cv_days`:
+
+  | Status | When | The count is |
+  |---|---|---|
+  | `exact` | every whole view holds the same content | exact, within limit (a) |
+  | `resolved` | whole views nested, not all equal | the largest; limit (a) |
+  | `added` | two or more maximal whole views | their sum; limit (b) |
+  | `split` | one group sees `s` in two or more stretches, one of them at an edge (round 2, P2-3: an out-of-order row), or an edge view holds what no whole view holds | a **lower bound** |
+  | `edge` | no whole view | a **lower bound** (A+B / B+C gives 2, not 3) |
+
+- **documented limits:** (a) a clock step whose revisited second holds content nested in (or equal
+  to) the other visit is taken as one snapshot: real repeats counted once; (b) a copy in which the
+  device **rewrote** a row looks like two periods: its shared rows count twice. Nothing in the source
+  tells these apart; the status says which seconds they can affect. Measured on November (§8.10):
+  **99.91% of seconds exact**;
+- facts are `occurrence = 1 … count` per `(event_hash, metric, dim)`, reports in their order.
+
+**Rebuild per system-day** (Q37; replaces "occurrences only grow"; round 2, P2-2):
+- a batch's new (or re-read) groups **touch** the device days their spans cover (≥ 2026-05-01, inside
+  the facts partitions). Each touched `(system_id, local_day)` is **rebuilt**: read every source row
+  of that system-day whose group has an exports row (memo only for the 3 codes), map each row to its
+  stretch through the spans' `id_lo` / `id_hi`, apply the rules above, then **diff** with the stored
+  facts: delete what is no longer produced, insert what is new, leave equal rows (id, `extracted_at`)
+  alone; update the `philips_cv_days` row. In the batch's transaction. A later, cleaner export can
+  therefore **correct** an earlier result, and the 45-zip backfill is just more views;
+- rows of a group not yet extracted are ignored until that group is; its batch rebuilds the day again;
+- **frozen days:** a day is frozen once any group holding a view of it is in a capture month that is
+  no longer attached (the extract reads the attached partitions from the catalog at start). A frozen
+  day is never rebuilt, so a detach never lowers or changes its counts; a later touch is counted
+  (`exports.skipped`, `days.frozen_touches`), never applied quietly. Expected near zero: exports reach
+  back weeks, the detach six months (measured in the dry run);
+- cost: November had **1.03 views per second** (710,101 views of 691,017 seconds; `out/65`), so a
+  rebuild reads little more than the rows it adds. Rows read per row extracted is reported by the dry
+  run.
 
 **Classification:** `rules.js` = `cv2a/mapping.js` as agreed (Q12–Q24), first match wins. Rows that
 give no fact (noise, trace, ignore list) still count toward spans and the code table. **Labels fail
@@ -841,9 +873,10 @@ codes, fixed dim words, allow-listed procedure names (Q23) and serial hashes lea
 `watermark_id`. Each batch takes whole export groups with rows above the watermark, `lod` false, up to
 about 50k rows (a larger group goes alone). **The watermark only advances to (the lowest id of any
 visible unread row) − 1**, so a group whose ids interleave with a larger one is never jumped over
-(Query A: 0 interleaved of 3,010 today; not guaranteed). Facts, spans, the exports row and the
-watermark move in **one transaction**. Upsert `ON CONFLICT DO NOTHING`; a newer `rule_version`
-replaces through an explicit re-extract tool, not the regular path (as GE).
+(Query A: 0 interleaved of 3,010 today; not guaranteed). Spans, the exports row, the rebuilt days' facts
+and `philips_cv_days` rows, and the watermark move in **one transaction**. A newer `rule_version`
+goes through an explicit re-extract tool that rebuilds every unfrozen day, not the regular path (as
+GE); frozen days keep the version they were built with.
 
 **Late commits** (Q34; round 1, P2-5): capture age can't fence a commit, so:
 - **the backfill tool's lock:** the extract holds `pg_advisory_lock(hashtext('philips_cv_backfill'))`
@@ -853,7 +886,7 @@ replaces through an explicit re-extract tool, not the regular path (as GE).
   same process. A manual `--apply` can overlap a live run; the reconciliation catches that;
 - **daily reconciliation:** per group on the attached months, the source's `(rows, max id)` against
   `philips_cv_exports`; any group missing or different is re-read, whatever its capture age. A
-  re-read adds only missing occurrences.
+  re-read replaces that group's spans and rebuilds the days it touches (Q37), so it can also correct.
 
 **Skipped, and counted in `skipped`:** rows with no `host_date` / `host_time`; device days before
 2026-05-01 (Q11); days outside the partitions; `lod` rows (Q5).
@@ -865,8 +898,9 @@ grant), emitted as `pcv.inventory` `sw_version=<v>`. That table repeats observat
 `host_datetime` in the system's zone. Its own id cursor and the same late-commit rules; details in the
 build.
 
-**Files** (new): `rules.js`, `mask.js`, `identity.js` (pure: normalise, hash, stretches,
-copy test, occurrences), `extract.js` (pure: rows → facts + export row), `load.js` (DB I/O), `verify.js`
+**Files** (new): `rules.js`, `mask.js`, `identity.js` (pure: normalise, hash, memo reports),
+`count.js` (pure: stretches, views, counts, statuses, occurrences), `extract.js` (pure: a system-day's
+rows + spans → facts + day row; the fact diff), `load.js` (DB I/O), `verify.js`
 (independent SQL, §8.5), `cli.js` (`--dry-run` default, `--apply`), `db.js` (vendored from
 `hhm_rpp_ge`, byte-identical, checksum test). No stage hook and no `stage_wrapper.js` until CV-5.
 
@@ -879,10 +913,10 @@ That repo's prod `.env` has no `INSIGHT_*` lines (cutover README). You add `INSI
 
 | Check | How | Pass |
 |---|---|---|
-| Unit tests (Node 16, `node --test`) | identity (non-ASCII, `�`, white space, memo / `subsystem_number` / `thread_name` ignored, typed memo output kept); **Codex's counterexamples:** a duplicated 30-min window counted once, a 2 h clock step back counted twice, A+B / B+C flagged as edge-only, a subset vs a full export in both orders with dims and values asserted; two files in one capture; out-of-order writes; occurrences across exports in both orders; re-read adds nothing; 19 tube-counter dims and 2 inventory dims all kept; watermark frontier with interleaved groups, a batch limit and a restart; memo NULL outside the 3 codes; labels and dims fail closed; rules = `mapping.js` on the CV-2a fixtures | all pass; each test fails under a matching mutation |
-| Independent SQL | `verify.js`: per (system, metric, dim), the fact count computed **in SQL** from the source (its own normalisation, stretches by `lag()`, its own copy test) with code lists **typed from the codes plan §1**, not generated from `rules.js`. It agrees with the extract's contract; the **synthetic tests above** are what show the contract counts real events (round 1: two implementations of one formula prove only the formula) | equal on every cell of a `--dry-run` over the November exports (read-only, prod) |
+| Unit tests (Node 16, `node --test`) | identity (non-ASCII, `�`, white space, memo / typed output / `subsystem_number` / `thread_name` ignored); **Codex's counterexamples, round 1:** a duplicated 30-min window counted once, a 2 h clock step back counted twice, A+B / B+C → `edge`, a subset vs a full export in both orders with dims and values asserted; **round 2:** a truncated old 10000015 copy and its full new copy in both orders → **19** facts (P2-1); a copied window plus one delayed row → X once, Y once, `resolved`, and a wrong earlier result corrected by a later clean export (P2-2); the five-row out-of-order input → X once, `split` (P2-3); `{X,Y}` / `{X,Z}` within one group and across two, both orders → X twice, `added` (P2-4); two reports with conflicting counter values → two reports; two files in one capture; every case **independent of arrival order and of capture packaging**; rebuild twice → identical rows, unchanged rows keep their id; a frozen day untouched and its touch counted; 19 tube-counter dims and 2 inventory dims all kept; watermark frontier with interleaved groups, a batch limit and a restart; memo NULL outside the 3 codes; labels and dims fail closed; rules = `mapping.js` on the CV-2a fixtures | all pass; each test fails under a matching mutation |
+| Independent SQL | `verify.js`: per (system, metric, dim), the fact count computed **in SQL** from the source (its own normalisation, stretches by `lag()`, its own views and statuses; `~/philips_cv_evidence/sql/65` is its first form) with code lists **typed from the codes plan §1**, not generated from `rules.js`. It agrees with the extract's contract; the **synthetic tests above** are what show the contract counts real events (round 1: two implementations of one formula prove only the formula) | equal on every cell of a `--dry-run` over the November exports (read-only, prod) |
 | Old and new parser | the compatibility fixtures (I2's lost fields), every system's adjacent old/new exports, and the 45 backfill folders against the live exports they overlap | 0 extra facts from overlaps |
-| Accuracy | on all attached months: edge-only seconds, whole views that disagree, non-copy rises | measured and reported before `--apply`; you decide if any is too high |
+| Accuracy | on all attached months: seconds and rows per status (November, §8.10: 0.09% of seconds not `exact`), frozen touches, rows read per row extracted | measured and reported before `--apply`; you decide if any is too high |
 | PHI | no text column; every `dim` matches its closed vocabulary / format; every label is reviewed or generic | 0 exceptions |
 | Rehearsal | local PG14: 001–010, the writer role, masked source rows (`mask.js` on description, memo NULL) plus **synthetic populated 3-code memos**; `--apply` twice | second run adds 0; watermark and exports consistent; a failure mid-batch leaves nothing |
 | Prod | after 010 and the grants: `--dry-run`, then `--apply` on one system, then all | dry run = independent SQL; facts = dry run; then the regular path waits for CV-5 |
@@ -902,8 +936,9 @@ That repo's prod `.env` has no `INSIGHT_*` lines (cutover README). You add `INSI
 
 ### 8.7 Order (each step after the previous one; you decide each)
 
-1. Codex review of this design: round 1 → `REVIEW-CV12-DESIGN-CODEX.md` (answered §8.9); round 2 on
-   the revised §8.4–8.6 → `REVIEW-CV12-DESIGN-CODEX-2.md`; close once findings converge.
+1. Codex review of this design: round 1 → `REVIEW-CV12-DESIGN-CODEX.md` (answered §8.9); round 2 →
+   `REVIEW-CV12-DESIGN-CODEX-2.md` (answered §8.10). **Closed 2026-11-30**; CV-2's code review
+   checks the build against §8.4 and the tests in §8.5.
 2. Gate: day 2's 5 clean days and the backfill (§7.11).
 3. C1-Philips in `hhm_rpp_ge`: build, tests, review, commit (before 010); you pull on prod; I check.
 4. 010: build, tests, rehearsal, review, commit; you apply (`status`, `up`, `roundtrip`,
@@ -967,13 +1002,15 @@ never runs it.
 
 **Questions — AGREED 2026-11-30** (you accepted the recommendation in Q32–Q35 and the corrected Q26):
 
-- **Q32 (✱ replaces Q30). Identity and accuracy.** Identity = `(system, host date and time,
+- **Q32 (✱ replaces Q30). Identity and accuracy.** *(Memo digest superseded by Q38, accuracy
+  contract refined by Q36, §8.10.)* Identity = `(system, host date and time,
   error type, num_1, code, normalised category, normalised description, channel, module, source,
   line)` + `normalised message` for uncoded rows + a digest of the rule's typed memo output for the
   3 memo codes. Count = exact where some view holds the second whole; otherwise a lower bound, and
   the day records how many seconds were edge-only. **Recommended: yes.** The build measures the
   edge-only share on all months before CV-2 is applied, and the viewer shows it. **AGREED 2026-11-30.**
 - **Q33 (✱ replaces Q27). Copies inside one export by content, not by a time threshold.**
+  *(Copy test superseded by Q36, §8.10: views compared by nesting, the same in and across groups.)*
   **Recommended: yes**, with both Codex counterexamples as tests. **AGREED 2026-11-30.**
 - **Q34. Late commits:** the shared advisory lock with the backfill tool, and a daily reconciliation
   by group. **Recommended: yes. AGREED 2026-11-30.**
@@ -984,3 +1021,62 @@ never runs it.
 
 **Round 2:** these change the counting rule (§8.4), so a second, narrow round on the revised §8.4–8.6
 is worth it: not a confirmation round, a review of new design. Scope: Q32–Q35 and P1-1's key.
+
+### 8.10 Codex review CV12-DESIGN, round 2 (2026-11-30): four P2 — answers, measurement, closed
+
+The review (`REVIEW-CV12-DESIGN-CODEX-2.md`, of `965d2ec`) found **P2-1…P2-4, no P1 or P3**, each a
+concrete counting failure of the round-1 rules. All four are right. They have one root: the rules
+claimed **exact** counts in cases the source can't decide, and they treated a view differently
+depending on which group it came from. Patching case by case wouldn't converge, so the rule itself
+changed (Q36–Q38), and the review closes on a measurement instead of a third round.
+
+| # | Finding | Answer | Change |
+|---|---|---|---|
+| P2-1 | The typed-memo digest in the identity splits an I2-truncated old 10000015 copy from its full new copy: **20 facts for 19 counters** | **Accepted** | Q38: the typed output leaves the identity; outputs are grouped into **reports** (agree on every shared dim ⇒ one report, the fuller wins; conflicting values ⇒ two). Test: both orders → 19 |
+| P2-2 | A copy with one delayed row fails the all-or-nothing copy test, so **every** copied row counts twice; and since counts only grow, a later clean export can't correct it | **Accepted** | Q36: nested whole views are one snapshot (largest taken, `resolved`). Q37: a touched system-day is **rebuilt** from all its views, so a later export can correct. One rule, no "sub-multiset" vs "equal" wording left |
+| P2-3 | An out-of-order row splits a second across two stretches of one group with no whole second shared: the fallback takes `max`, loses a real repeat, and neither accuracy flag sees it | **Accepted** | Q36: status **`split`** (lower bound) when one group sees a second in two stretches with one at an edge. The five-row input is an acceptance test |
+| P2-4 | Within a group `{X,Y}` / `{X,Z}` adds; across groups it was always `max`: the count depended on capture packaging | **Accepted** | Q36: every view is treated the same, whatever its group; non-nested whole views **add** (`added`). Tested within and across groups, both orders |
+
+**Statuses.** The rule A you agreed named four statuses; the build has five, because "ambiguous"
+had two directions: `added` (a sum, which overcounts if a copy had a row rewritten: limit (b)) and
+`split` / `edge` (lower bounds). Keeping them apart lets the viewer say which way a count may be off.
+
+**Measurement** (read-only, counts only, never selects memo: `~/philips_cv_evidence/sql/65` →
+`out/65_count_status.tsv`; 69 s). November device seconds, views from November capture groups, the
+identity of §8.4 (rule C: no memo):
+
+| Status | Seconds | Rows | Systems | System-days | One group / across groups |
+|---|---:|---:|---:|---:|---|
+| `exact` | 690,381 | 3,247,063 | 24 | 483 | 677,956 / 12,425 |
+| `resolved` | 381 | 845 | 12 | 14 | 372 / 9 |
+| `split` | 119 | 811 | 20 | 54 | 100 / 19 |
+| `added` | 98 | 513 | 22 | 43 | 64 / 34 |
+| `edge` | 38 | 217 | 24 | 38 | 37 / 1 |
+| **All** | **691,017** | **3,249,449** | 24 | 483 | 710,101 views (1.03 per second) |
+
+- **Not exact: 636 seconds of 691,017 (0.09%), 2,386 rows of 3.25 M (0.07%).** Lower bounds
+  (`split` + `edge`): 157 seconds, 1,028 rows. Possible overcount (`added`): 98 seconds, 513 rows.
+  Each status touches at most 54 of the 483 system-days. The worst single day's share wasn't
+  measured; the dry run reports it per system-day.
+- Day-2 boundary: so far one new-parser export (1,690 seconds); 2 of its seconds overlap an older
+  export (1 `exact`, 1 `split`). Too few to judge; the old/new parser check in §8.5 stays.
+- Limits of this number: November only; limit (a) can't be seen in content at all. CV-2's dry run
+  re-measures on all attached months (§8.5 accuracy row).
+
+**Closing the review.** Round 1 found 8, round 2 found 4, all in the counting rule. The rule now
+makes no claim the source can't support, and the cases it can't decide are 0.09% of seconds,
+recorded per second and per day. Further rounds of design text can't move that number. **Closed**;
+the CV-2 code review checks the build against §8.4 and the §8.5 tests, including every
+counterexample from both rounds.
+
+**Questions — AGREED 2026-11-30** (you agreed A, B, C and "measure first"):
+
+- **Q36 (✱ replaces Q33's copy test and the across-group `max`; refines Q32's accuracy contract).
+  Rule A: every view of a second is treated the same way, whatever group it came from:** nested ⇒
+  the largest; not nested ⇒ they add; edge-only or split ⇒ the max, as a lower bound. Every second's
+  status stored; seconds per status per day. **AGREED.**
+- **Q37 (✱ replaces "occurrences only grow"). Rule B: rebuild per touched system-day**, diffed
+  against the stored facts, in the batch's transaction; a day freezes once a month holding one of its
+  views is detached. **AGREED.**
+- **Q38 (✱ replaces Q32's typed-memo digest). Rule C: memo payload is not identity**; outputs grouped
+  into reports, the fuller wins, conflicting values are two reports. **AGREED.**
