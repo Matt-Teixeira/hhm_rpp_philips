@@ -814,7 +814,7 @@ migrations 007 and 009, `insight/cv/`, `insight/mri/`).
 | `insight.philips_cv_days` | One row per `(system_id, local_day)` the extract has built: seconds per status (`n_exact`, `n_resolved`, `n_added`, `n_split`, `n_edge`), `views`, `frozen` (+ `frozen_touches`), `rule_version`, `rebuilt_at`. **The accuracy source** for CV-3 and the viewer (Q36) |
 | `insight.philips_cv_daily` | As `ge_mri_daily`: `(system_id, local_day, metric_key, dim)` → `n` (> 0), `value_sum / min / max / last`, `first_at / last_at`; `pcv.%` CHECK. Built in CV-3; created here so CV-1 is one migration, as GE |
 | `insight.philips_cv_codes` | As `ge_mri_codes`: `code_key` → normalised category (Q21), group, error type, **label: fail closed** (Q35): the reviewed label from the codes plan (built into `rules.js`), else `<group> code <n>`; **never text taken from the data**. `n`, `systems`, first / last seen, `rule_version` |
-| `insight.metric_catalog` rows | **17 `pcv.*` rows** (codes plan §1: key, label, unit, category = group, value kind, `customer_visible` false, `rule_version` 1). In the migration, not upserted at run time (Q26, an ownership choice) |
+| `insight.metric_catalog` rows | **17 `pcv.*` rows** (codes plan §1: key, label, unit, category, value kind, `customer_visible` false, `rule_version` 1). In the migration, not upserted at run time (Q26, an ownership choice). **Category (Q39, AGREED 2026-11-30):** 001's CHECK allows only `utilization / tube / reliability / compliance / environment / inventory`, so the viewer group can't be the category; it lives in `philips_cv_codes.viewer_group`. As GE: runs, exposure runs, fluoro starts, procedures → `utilization`; error, warning, event, X-ray not possible, user faults, generator faults, collisions, connectivity, remote link, IP-PC → `reliability`; temperature → `environment` (gauge, °C, model-specific); tube counters → `tube` (counter, model-specific); inventory → `inventory` (text) |
 | Grants | `insight_writer`: DML on the six tables, USAGE / SELECT on the sequence. **You run separately:** `GRANT SELECT ON log.philips_cv_eventlog, public.logfile_event_history_metadata TO insight_writer` |
 | Not in 010 | `api.philips_cv_*` views and the runner scope (CV-6, Q25); `finding_catalog` rows (CV-4, by a later migration); a clock table (CV-3 decides, as GE) |
 
@@ -824,6 +824,19 @@ writes are the 17 `pcv.*` catalog rows; no `log.*`, `public.*`, `alert.*`, GE CT
 unchanged. **Rehearsal:** a local PostgreSQL 14 throwaway DB with the real runner: 001–010 up,
 `roundtrip`, in-scope diff `+N -0 ~0` (no existing object changed), the writer refused DDL, a
 `cv.` key refused by the `pcv.%` CHECK, two dims under one occurrence both kept. **The runner refuses 010** unless the three GE CT verifiers in its own checkout export `PHILIPS_AWARE = true` (Q26, §8.3); tested both ways.
+
+**Built 2026-11-30** (`hhm_rpp_ge`, uncommitted at writing): `migrations/010_philips_cv_schema.sql` / `.down.sql`
+(42 objects: the six tables, 32 monthly facts partitions 2026-05 … 2028-12, sequence, 3 indexes; the 17
+catalog rows; the grants), `migrations/lib/philips_gate.js` + the call in `run.js` (before any
+expected-state check), `migrations/test/m010.test.js` (8 tests: exact objects, the 17 rows typed from the
+codes plan, partitions, keys and statuses, no text column, grants, down, 001–009 checksums = **prod's
+`insight.schema_migrations`** read 2026-11-30, the gate both ways); `m009.test.js`'s file list limited to
+≤ 009. All 27 GE suites pass. **Rehearsal** (PG14 throwaway, the real runner, stubs from prod's column
+metadata; `~/philips_cv_evidence/cv12/m010/`): 001–009 applied; **010 refused on a pre-C1 checkout**;
+`roundtrip` +145 then down restored all 519 catalog objects; `up` dry run and `--apply` +145 -0 ~0, no
+lock on protected objects; 25 of 25 behaviour checks as `insight_writer`; `down --to 9` left 0 `pcv.*`
+rows, 0 relations. Noted: `insight_writer` has DML on `metric_catalog` since 003 (GE CV / MRI upsert
+their rows), so "one writer" for `pcv.*` rows is by code, not by grant.
 
 ### 8.3 C1-Philips (`hhm_rpp_ge`, before 010 is applied)
 
