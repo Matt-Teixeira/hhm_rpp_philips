@@ -690,3 +690,187 @@ checked read-only (`~/philips_cv_evidence/out/52`–`55`):
 **Before day 2 (2026-11-26):** I check that every collector run since 16:00 was like this one, and
 that any folder fetched since then got its `EventLog.txe` within one run. Then the parser:
 promote `hhm_rpp_philips` and pull (§7.11).
+
+---
+
+## 8. CV-1 schema and CV-2 extract: design (drafted 2026-11-30, read-only; for review)
+
+**Status:** Q25–Q31 AGREED 2026-11-30 (§8.8). A design for Codex to review while CV-1b runs its 5 clean days (you chose to plan in
+parallel, 2026-11-30). **The gate is unchanged:** no CV-1 or CV-2 code, migration or grant before
+day 2's 5 clean days and the backfill (§7.11). Evidence: `~/philips_cv_evidence/sql/60`, `61` →
+`out/60_cv12_design_facts.tsv`, `out/61_segment_shape.tsv` (read-only, counts only). It builds on
+§2 (design), §3 Q1–Q11, the codes plan (Q12–Q24) and the GE pipeline as built (`hhm_rpp_ge`
+migrations 007 and 009, `insight/cv/`, `insight/mri/`).
+
+### 8.1 What the design has to respect (measured 2026-11-30)
+
+| Fact | Consequence |
+|---|---|
+| `insight.schema_migrations` on prod: 1–9 (009 = GE MRI, 2026-11-18) | CV takes **010** (Q7: CT is still blocked; CT takes 011) |
+| GE CT's three verifiers count shared catalog rows **by exclusion**: `insight/verify_facts.js` and `insight/derive/verify.js` (`metric_key NOT LIKE 'cv.%' AND NOT LIKE 'mri.%'`), `insight/findings/verify.js` (`left(finding_key,3) <> 'cv_' AND left(…,4) <> 'mri_'`) | the first `pcv.*` catalog row fails the GE CT stage's verify gate. **C1-Philips** (§8.3) must be live on prod first |
+| GE CV and MRI select their **own** prefix (`LIKE 'cv.%'`, `left(…,3) = 'cv_'`, `'mri.'`, `'mri_'`) | `pcv.` / `pcv_` never match them. `left('pcv.x',3) = 'pcv'`, not `'cv.'` |
+| GE CV and MRI stages **fingerprint the non-own part** of `metric_catalog` and `finding_catalog` within a run (`insight/cv/stage.js:144–145`, `insight/mri/stage.js:155–156`) | a `pcv.*` catalog write during a GE CV or MRI run aborts that run. **Catalog rows go in by migration only** (Q26), as CT §4.2 agreed for findings |
+| The runner's scope is `insight.*` + `api.ge_c[tv]_*` (`migrations/lib/sqlscan.js`, `catalog.js`); MRI (009) left its `api` views to its viewer phase | CV-1 can be **tables only**, with no runner change (Q25) |
+| `insight_writer` can read `public.systems`, `public.sites`, `insight.*`; **not** `log.philips_cv_eventlog`, **not** `public.logfile_event_history_metadata` | two grants you run, as GE C2 (the runner refuses grants on `log.*` / `public.*`) |
+| Source `log.philips_cv_eventlog`: ~41 M rows, monthly partitions by `capture_datetime` (2026-05 … 2026-11), primary key `(id, capture_datetime)`, indexes on `(system_id, capture_datetime)`, `(system_id, host_datetime)`, `capture_datetime` | an id watermark over the primary key, as GE. **No December partition yet** (not ours) |
+| The archive job (`fse_dispatch` odd-jobs `archive-partitions.sql`, run by hand by its owner) detaches **the month 6 months before the day it runs**. 2026-05 is still attached today | history in `insight` starts at the oldest month still attached when CV-2 runs (Q28). Facts survive a later detach |
+| One export per `(system_id, capture_datetime)` group, `lod` false. November: 268 groups, 3.92 M rows, median 7,073, max 444,839 (`out/61`) | the extract works a whole group at a time |
+| In id order (= file order) device time runs newest-first in **227 of 268** groups. It goes **up** 58 times: 52 by ≤ 1 h (31 by ≤ 1 s), 6 by > 1 day, **none between** (`out/61`) | a new **segment** starts when time goes up by more than 1 h (Q27). The small rises are clock nudges inside one export; the large ones are a doubled export (I4c) or two files in one capture |
+| 3.06 M of 3.92 M rows (78%) have the same second as the row before | "same second" is normal; identity needs the content (§8.4) |
+| The day-2 parser changes what new rows hold: real characters instead of `�` (I2), masked `Set*` memos (Q6), records `eventlog_2` used to drop (I1) | exports straddling the day-2 boundary must still dedupe: identity ignores memo and normalises non-ASCII (Q30) |
+| CV-2a counts (May–Nov, deduped): about **6.2 M facts** over the 17 v1 metrics, ~0.9 M a month (a Warning in a named metric gives two facts: `pcv.warning` and, e.g., `pcv.connectivity`) | facts partitioned by month, as GE MRI |
+
+### 8.2 CV-1: migration 010 (`hhm_rpp_ge`, new objects only)
+
+| Object | What |
+|---|---|
+| `insight.philips_cv_facts` (+ id sequence, 2 indexes) | One row per **counted occurrence × metric** (§8.4). Columns: `system_id`, `host_local` (device wall clock = `host_date + host_time`), `event_hash` (bytea, §8.4), `occurrence` (int ≥ 1), `metric_key` (FK `metric_catalog`), `code_key` (text: the `technical_event_id`, or `os:<source>` for uncoded rows), `error_type` (`Error` / `Warning` / `Information` / NULL), `dim`, `value_num`, `rule_version`, `source_id` + `source_capture_datetime` (the first source row seen for it, no FK), `extracted_at`. **Unique key** `(system_id, host_local, event_hash, occurrence, metric_key)`. `CHECK (metric_key LIKE 'pcv.%')`, `CHECK (occurrence >= 1)`. **Partitioned by month on `host_local`, 2026-05 … 2028-12, no default** (as MRI): a fact outside is skipped and counted. **No text column:** no description, no memo, no `attrs` (§8.6) |
+| `insight.philips_cv_exports` | One row per export group read: `(system_id, capture_datetime)` key, `first_host_local`, `last_host_local` (the export's window), `rows_read`, `segments`, `skipped` (jsonb counts: no time, before 2026-05, outside partitions, lod), `max_id`, `rule_version`, `extracted_at`. Not partitioned (a few thousand rows a year). It is the **coverage source** (§2 item 5): CV-3 turns windows into covered / partial / no-data days |
+| `insight.philips_cv_daily` | As `ge_mri_daily`: `(system_id, local_day, metric_key, dim)` → `n` (> 0), `value_sum / min / max / last`, `first_at / last_at`; `pcv.%` CHECK. Built in CV-3; created here so CV-1 is one migration, as GE |
+| `insight.philips_cv_codes` | As `ge_mri_codes`: `code_key` → normalised category (Q21), group, error type, **label = the most common masked template** (`mask.js`, codes plan §10), `label_share`, `n`, `systems`, first / last seen, `rule_version` |
+| `insight.metric_catalog` rows | **17 `pcv.*` rows** (codes plan §1: key, label, unit, category = group, value kind, `customer_visible` false, `rule_version` 1). In the migration, not upserted at run time (Q26) |
+| Grants | `insight_writer`: DML on the four tables, USAGE / SELECT on the sequence. **You run separately:** `GRANT SELECT ON log.philips_cv_eventlog, public.logfile_event_history_metadata TO insight_writer` |
+| Not in 010 | `api.philips_cv_*` views and the runner scope (CV-6, Q25); `finding_catalog` rows (CV-4, by a later migration); a clock table (CV-3 decides, as GE) |
+
+**Tests (no DB, `node --test migrations/test`):** 010 creates exactly its objects; the only rows it
+writes are the 17 `pcv.*` catalog rows; no `log.*`, `public.*`, `alert.*`, GE CT / CV / MRI name;
+`010.down` drops exactly what 010 created and deletes exactly those 17 rows; 001–009 checksums
+unchanged. **Rehearsal:** a local PostgreSQL 14 throwaway DB with the real runner: 001–010 up,
+`roundtrip`, in-scope diff `+N -0 ~0` (no existing object changed), the writer refused DDL, a
+`cv.` key refused by the `pcv.%` CHECK.
+
+### 8.3 C1-Philips (`hhm_rpp_ge`, before 010 is applied)
+
+- **The change:** GE CT's three verifiers select CT catalog rows **positively**, from the CT rule
+  registry's own keys, instead of excluding `cv.` / `mri.`. Each exports `PHILIPS_AWARE = true`
+  (as `CV_AWARE`, `MRI_AWARE`). That covers `pcv.*` now and `pct.*` later (CT plan §4.2).
+- **Tests:** each verifier passes with `pcv.*` and `pct.*` catalog and finding rows present, and
+  still fails on a missing or changed CT row (the old tests, plus foreign rows).
+- **Order on prod:** C1-Philips reviewed, committed, pulled in `/home/prod/hhm_rpp_ge`; I check the
+  prod checkout read-only (the three files export `PHILIPS_AWARE = true`, byte-identical to the
+  commit); then you apply 010. **Why this order:** 010 writes the `pcv.*` catalog rows, and the
+  current CT verifiers would count them.
+
+### 8.4 CV-2: the extract (`hhm_rpp_philips/insight/philips_cv/`)
+
+**Event identity** (refines §2 item 4):
+- `event_hash = sha256` of the normalised tuple `(system_id, host_date, host_time, error_type,
+  technical_event_id, normCategory(category), norm(description), module, source, line,
+  subsystem_number, thread_name)`;
+- `norm` maps every character outside printable ASCII (including `�`) to `?`, collapses white
+  space and trims;
+- **memo is not in the identity.** Two events that differ only by memo are counted as two
+  occurrences (below), which is the right count. Memo can't then split old and new copies of one
+  event (masked vs unmasked, I2 bytes) at the day-2 boundary (Q30).
+
+**Segments and occurrences:**
+- an export group is read in id order (= file order); a new segment starts where device time goes
+  **up by more than 1 h** (Q27, §8.1);
+- for each identity, `c_s` = its count in segment `s`; the facts are `occurrence = 1 … max_s c_s`;
+- every export only **adds** occurrence numbers: the union over all exports is `1 … max` of the
+  counts seen. So the result doesn't depend on order, re-reading an export adds nothing, and the
+  45-zip backfill (§7.11) fills only what is missing. This is the "maximum over exports" of CV-2a,
+  made incremental and with I4c (doubled exports) removed.
+
+**Classification:** `rules.js` = `cv2a/mapping.js` as agreed (Q12–Q24), first match wins; `mask.js`
+for code labels only. Rows that give no fact (noise, trace, ignore list) still count toward the
+export window and the code table.
+
+**What it reads (PHI minimisation, Q31):** the source `SELECT` returns `memo` **only** for codes
+10000012, 10000013, 10000015 (tube type, serials, tube counters: no patient data, codes plan Q14,
+Q18); for every other row the query returns NULL in its place, so Patient Administration memos
+never reach the process. `description` is read (classification needs it) and never stored: only
+codes, fixed dim words, allow-listed procedure names (Q23) and serial hashes leave the process.
+
+**Batches and watermark:** `insight.job_state` row `philips_cv_extract`, `watermark_id`. Each batch
+takes the export groups that have rows with `id > watermark`, `lod` false, up to about 50k rows,
+always **whole groups** (a group is never split; one larger than the limit goes alone). An export
+is one `INSERT` statement, so it is visible all at once. A late second file with the same
+`(system, capture)` key (two folders in one run, committed separately) is read as its own group
+later; that only adds segments. Facts, the exports row and the watermark move in **one
+transaction**. **Late commits** (as GE, `insight/cv/load.js` `reread_late`, CT §15.2 item 3): an
+insert can commit after a higher id was already read, leaving its rows below the watermark. GE
+re-reads rows below the watermark, captured within 2 h of the watermark's capture time, that have
+no facts yet. Here facts are not one per source row, so the unit is the **group**: each run
+re-reads groups captured within 2 h of `watermark_capture_datetime` whose rows are not all
+accounted for in `philips_cv_exports` (no row for that key, or a different `rows_read` / `max_id`).
+A re-read adds only missing occurrences, so reading a group twice is harmless. Upsert `ON CONFLICT DO NOTHING`; a newer `rule_version` replaces through an explicit
+re-extract tool, not the regular path (as GE).
+
+**Skipped, and counted in `skipped`:** rows with no `host_date` / `host_time`; device days before
+2026-05-01 (Q11); days outside the partitions; `lod` rows (Q5).
+
+**Inventory software version (Q19):** read from `public.logfile_event_history_metadata` (the second
+grant), emitted as `pcv.inventory` `sw_version=<v>`. That table has its own rows, not export
+groups, so these facts take `event_hash` = sha256 of that row's key and `occurrence` 1; the exact
+key and watermark for it are settled in the build, from that table's columns.
+
+**Files** (new): `rules.js`, `mask.js`, `identity.js` (pure: normalise, hash, segments,
+occurrences), `extract.js` (pure: rows → facts + export row), `load.js` (DB I/O), `verify.js`
+(independent SQL, §8.5), `cli.js` (`--dry-run` default, `--apply`), `db.js` (vendored from
+`hhm_rpp_ge`, byte-identical, checksum test). No stage hook and no `stage_wrapper.js` until CV-5.
+
+**Where `--apply` runs:** `/home/prod/hhm_rpp_philips` as `prod`, with the `insight_writer` login.
+That repo's prod `.env` has no `INSIGHT_*` lines (cutover README). You add `INSIGHT_PG_USER` /
+`INSIGHT_PG_PW` at CV-2, not CV-5; nothing runs them until you call the CLI, and
+`INSIGHT_PHILIPS_CV_ENABLED` stays absent (off) until CV-5 (Q29).
+
+### 8.5 CV-2 checks and exit criteria
+
+| Check | How | Pass |
+|---|---|---|
+| Unit tests (Node 16, `node --test`) | identity (non-ASCII, `�`, white space, memo ignored), segment split at > 1 h and not at ≤ 1 h, occurrences across 2 exports in both orders, re-read adds nothing, doubled export counted once, whole-group batching, skips, memo NULL outside the 3 codes, rules = `mapping.js` on the CV-2a fixtures | all pass; each test fails under a matching mutation |
+| Independent SQL | `verify.js`: per (system, metric, dim), the fact count computed **in SQL** from the source (its own normalisation, `lag()` segments, max per segment) with code lists **typed from the codes plan §1**, not generated from `rules.js` | equal on every cell of a `--dry-run` over the November exports (read-only, prod) |
+| The day-2 boundary | the last old-code export and the first new-code export of each system: their overlapping identities | 0 extra facts from the overlap |
+| PHI | no text column exists; a scan of `dim` and code labels with `residual()` (codes plan §10) | 0 hits |
+| Rehearsal | local PG14: 001–010, the writer role, masked source rows (`mask.js` on description, memo NULL); `--apply` twice | second run adds 0; watermark and exports consistent; a failure mid-batch leaves nothing |
+| Prod | after 010 and the grants: `--dry-run`, then `--apply` on one system, then all | dry run = independent SQL; facts = dry run; then the regular path waits for CV-5 |
+
+### 8.6 PHI (Q6), point by point
+
+- No text column in any CV table; `attrs` is left out on purpose (GE MRI keeps one).
+- `event_hash` is a hash of content that includes `description`, and some descriptions hold
+  exam IDs (510020540). It is never in an `api` view, never in a report, and it is not a key
+  anyone outside the extract uses.
+- Code labels are masked templates (`mask.js`; 0 residual hits on 261,857 templates, codes plan
+  §10). The `codes` table is internal, as `ge_mri_codes`.
+- Rehearsal data is masked before it reaches the local DB; exactness is checked on prod with
+  read-only dry runs, never by copying rows out.
+
+### 8.7 Order (each step after the previous one; you decide each)
+
+1. Codex review of this design → `REVIEW-CV12-DESIGN-CODEX.md`; close once findings converge.
+2. Gate: day 2's 5 clean days and the backfill (§7.11).
+3. C1-Philips in `hhm_rpp_ge`: build, tests, review, commit; you pull on prod; I check.
+4. 010: build, tests, rehearsal, review, commit; you apply (`status`, `up`, `roundtrip`,
+   `up --apply`); I check read-only. Then the two grants (you).
+5. CV-2: build, tests, rehearsal, review, commit; `--dry-run` on prod (read-only) = independent
+   SQL; `INSIGHT_*` lines added by you; `--apply` one system, then all.
+
+### 8.8 Questions (Q25–Q31) — AGREED 2026-11-30
+
+You accepted the recommendation in every question on 2026-11-30. Each answer is marked
+**AGREED**; the reasoning is kept.
+
+- **Q25. `api.philips_cv_*` views now or with the viewer?** **AGREED (recommended):** **with the viewer (CV-6),
+  as GE MRI.** CV-1 stays tables-only and needs no runner change; reports can't read anything CV
+  until the views exist, which suits the PHI rule.
+- **Q26. Metric catalog rows: by migration, or upserted by the extract (GE CV / MRI)?**
+  **AGREED (recommended):** **by migration (010).** GE CV and MRI stages abort on a non-own catalog change during
+  their run (§8.1); a Philips process writing catalog rows at :18 / :48 could hit one. The extract
+  checks the catalog equals its registry (keys and versions) and refuses otherwise. Cost: a rule
+  version change needs a migration.
+- **Q27. Segment threshold.** **AGREED (recommended):** **a rise of more than 1 h starts a segment.** November
+  shows rises of ≤ 1 h (52) or > 1 day (6), nothing between. Re-measured on all months in CV-2's
+  dry run; a rise between 1 h and 1 day is reported, not guessed.
+- **Q28. History start.** **AGREED (recommended):** **2026-05-01 if that partition is still attached when CV-2
+  runs, else the oldest attached month; no `archive_log` read (Q11).** Earlier days show as no data.
+  Not ours to change: the archive job's timing.
+- **Q29. Credentials for `--apply`.** **AGREED (recommended):** **you add the `INSIGHT_*` lines to the Philips
+  prod `.env` at CV-2**, with the kill switch absent. Not chosen: inline environment variables (they
+  land in shell history).
+- **Q30. Identity without memo, with normalised text.** **AGREED (recommended):** **yes** (§8.4). Without it,
+  every export that straddles day 2 double-counts the overlap, and the 45-zip backfill (old-form
+  rows) overlaps new-form rows the same way.
+- **Q31. Memo read only for 3 codes.** **AGREED (recommended):** **yes** (§8.4): the source query returns NULL
+  instead of memo for every other code, so Patient Administration text never reaches the extract.
