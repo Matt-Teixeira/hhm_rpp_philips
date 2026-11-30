@@ -5,8 +5,11 @@
 //   DRY_RUN=1 DEV_ENV=prod node tooling/cv_backfill.js <list.tsv>     records the INSERTs, writes nothing
 //   node tooling/cv_backfill.js <list.tsv> --apply                    writes (prod: the user runs it)
 //   ... --root <dir>   read folders from <dir>/<SME>/<folder> instead of the collector folder (rehearsal)
+//   ... --allow-covered <allow.tsv>   for the folders listed there only, the coverage guard allows up
+//                      to 50% of the file's records already in its window instead of 10% (§7.16: a
+//                      folder that closes a real gap but overlaps its neighbours at the edges)
 //
-// <list.tsv>: one "<SME>\t<daily folder>" per line; "#" starts a comment.
+// <list.tsv>, <allow.tsv>: one "<SME>\t<daily folder>" per line; "#" starts a comment.
 //
 // Per folder, all or nothing (one transaction):
 // - capture_datetime = the mtime of the folder's Event.zip: the device's export time, kept by lftp.
@@ -15,7 +18,8 @@
 //   2026-05-01 (the oldest attached partition when this was written).
 // - Refused, and nothing written, when: EventLog.txe or Event.zip is missing; a line doesn't match;
 //   a datetime is null; rows with that (system_id, capture_datetime) exist (already loaded); or the
-//   system's daily rows already cover more than 10% of the file's records in its time window.
+//   system's daily rows already cover more than 10% of the file's records in its time window (50% for
+//   a folder in the --allow-covered list; cv_backfill_guard.js).
 // - Refused when the folder is not strictly before the system's live pointer
 //   (`<SME>.last_parsed_phil_cv_daily`, read with GET): the live job only loads folders after its
 //   pointer, so it can never load the same folder (review CV1B P3). With no pointer, refused on
@@ -39,20 +43,17 @@ const generateDateTime = require("../processing/date_processing/generateDateTime
 const { read_lines, parse_line } = require("../jobs/Philips/CV/decode");
 const { folder_key, before_pointer } = require("../jobs/Philips/CV/folders");
 const { get_last_parsed_daily } = require("../redis/redisHelpers");
+const { parse_list, allow_set, key, covered_refusal } = require("./cv_backfill_guard");
 
 const MIN_CAPTURE = new Date("2026-05-01T00:00:00Z");
 const MIN_AGE_MS = 24 * 3600 * 1000;
-const MAX_COVERED_SHARE = 0.1;
 const CHUNK = 20000;
 
-function read_list(file) {
-  return fs.readFileSync(file, "utf8").split("\n")
-    .map((l) => l.replace(/#.*/, "").trim()).filter(Boolean)
-    .map((l) => { const [sme, folder] = l.split(/\s+/); return { sme, folder }; });
-}
+const read_list = (file) => parse_list(fs.readFileSync(file, "utf8"));
 
-async function load_folder(sys, folder, root) {
+async function load_folder(sys, folder, root, allowed) {
   const out = { sme: sys.id, folder };
+  if (allowed) out.allow_covered = true;
   if (folder_key(folder) === null) return { ...out, refused: "not a daily_* folder name" };
   const ev = sys.log_config.find((f) => f.dir_name === "EventLog");
   if (!ev) return { ...out, refused: "no EventLog config" };
@@ -104,7 +105,8 @@ async function load_folder(sys, folder, root) {
       "SELECT count(*)::int n FROM log.philips_cv_eventlog WHERE system_id = $1 AND lod IS NOT TRUE AND host_datetime BETWEEN $2 AND $3",
       [sys.id, hmin, hmax]);
     const r = { ...out, rows_already_in_window: covered.n };
-    if (covered.n > MAX_COVERED_SHARE * data.length) return { ...r, refused: "the window is already covered by daily rows" };
+    const refusal = covered_refusal(covered.n, data.length, allowed);
+    if (refusal) return { ...r, refused: refusal };
     for (let i = 0; i < rows.length; i += CHUNK) {
       await t.any(pgp.helpers.insert(rows.slice(i, i + CHUNK), pg_cs.log.philips.philips_cv_eventlog));
     }
@@ -121,17 +123,19 @@ async function load_folder(sys, folder, root) {
   const args = process.argv.slice(2);
   const list = args[0];
   const root = args.includes("--root") ? args[args.indexOf("--root") + 1] : null;
-  if (!list || (!isDryRun() && !args.includes("--apply"))) {
-    console.error("usage: DRY_RUN=1 node tooling/cv_backfill.js <list.tsv>   |   node tooling/cv_backfill.js <list.tsv> --apply");
+  const allow_file = args.includes("--allow-covered") ? args[args.indexOf("--allow-covered") + 1] : null;
+  if (!list || (!isDryRun() && !args.includes("--apply")) || (args.includes("--allow-covered") && !allow_file)) {
+    console.error("usage: DRY_RUN=1 node tooling/cv_backfill.js <list.tsv> [--allow-covered <allow.tsv>]   |   node tooling/cv_backfill.js <list.tsv> --apply [--allow-covered <allow.tsv>]");
     process.exit(2);
   }
+  const allowed = allow_file ? allow_set(fs.readFileSync(allow_file, "utf8")) : new Set();
   const systems = new Map((await db.any(queries.PHILIPS_CV)).map((s) => [s.id, s]));
   let inserted = 0, refused = 0;
   for (const { sme, folder } of read_list(list)) {
     const sys = systems.get(sme);
     let r;
     try {
-      r = sys ? await load_folder(sys, folder, root) : { sme, folder, refused: "not a PHILIPS_CV system" };
+      r = sys ? await load_folder(sys, folder, root, allowed.has(key(sme, folder))) : { sme, folder, refused: "not a PHILIPS_CV system" };
     } catch (e) {
       r = { sme, folder, refused: `error: ${e.message}` };
     }
