@@ -722,13 +722,57 @@ You promoted `bda000d` (`DEV` → `STAGING` → `PROD`) and pulled at **14:03:15
   stays, so nothing is lost. They are reported as partition errors, and the 5 clean days count from
   when the partition exists.
 
+### 7.16 Backfill prepared (2026-11-30, read-only)
+
+You decided on 2026-11-30 to run the backfill this week: it is part of the 5-clean-days exit (§7.5
+step 7), not after it. Checked read-only (`~/philips_cv_evidence/sql/66` → `out/66_backfill_prep.tsv`,
+disk → `out/66_backfill_disk.tsv`):
+
+| Check | Result |
+|---|---|
+| The 45 folders (`cv1b/backfill_list_45.tsv`, unchanged) on the prod disk | all present; every `Event.zip` tests intact; capture (zip mtime) 2026-05-01 … 2026-11-23: 14 in May, 31 later |
+| `EventLog.txe` | 6 have it (the day-1 sweep), **39 need step 1** (`cv1b/backfill_unzip_39.tsv`) |
+| Already loaded (rows at the folder's capture second) | 0 of 45 |
+| Live job past the folder (a newer daily load for that system) | 45 of 45 (2 systems last loaded in August, still after their folder) |
+| Records | 589,064 (as §1.3) |
+
+Lists: `cv1b/backfill_list_45_20261130.tsv` (steps 2 and 4), `cv1b/backfill_first.tsv` (step 3:
+SME00446 `daily_2026_11_11`, 1,720 records, unzipped by the deployed sweep, a November capture).
+`DRY_RUN` writes the would-be INSERTs to `dry_run_output/` in the prod checkout (gitignored; the same
+content as the zips beside it); I read only its stdout summary.
+
+**Steps 1–2 done (you, 2026-11-30 ~19:05 UTC):** 39 unzipped, 0 failed, 45 of 45 have `EventLog.txe`,
+no temp left. `DRY_RUN` (`cv1b/16_backfill_dry_45_prod.txt`): records = the reader's count on **45 of
+45**; **41 accepted, 361,011 rows**; 4 refused by the coverage guard (> 10% of the file's records
+already in its window): SME20596 `daily_2026_08_05` (222,223 of 222,717 already in: in effect already
+loaded, not a gap), and three small partial overlaps: SME00445 `daily_2026_08_17` (418 of 1,134),
+`daily_2026_10_27` (326 of 3,022), SME11724 `daily_20260925` (385 of 1,180). **§7.12 check
+passed** (`sql/67` → `out/67_backfill_neighbours.tsv`): every accepted folder reaches the export
+before it and the one after it (0.0 h on both sides; the first May folder of 2 systems has no earlier
+export). Step 3: `cv1b/backfill_first.tsv`; step 4: `cv1b/backfill_list_rest_40.tsv` (359,291 rows).
+
+**Steps 3–4 done (you, 2026-11-30):** step 3 inserted 1,720 rows (ids contiguous, 0 null datetimes,
+0 `U+FFFD`, nothing in the alert window; `out/68`). Step 4 inserted 358,065 rows in 39 folders and
+refused SME01227 `daily_2026_05_11`: its window starts 26 s before the end of `daily_2026_05_08`,
+loaded earlier in the same run, which lifted its covered rows from 82 (DRY_RUN) to 159, over the 10%
+guard. **Loaded: 40 folders, 359,785 rows = what the tool reported, 0 mismatches** (`sql/69` →
+`out/69_backfill_after.tsv`). **Gaps left since 2026-05-01 (> 1 h between consecutive exports): 30.**
+Four of them are exactly the four held-back folders' windows (SME00445 08-14→08-17, 72 h, and
+10-26→10-27, 24 h; SME01227 05-08→05-11, 72 h; SME11724 09-24→09-25, 18 h): the coverage guard
+refused folders that **do** close real gaps (their covered rows are edge overlap with neighbours). The
+other 26 have no intact zip (the 45 were every intact zip since 2026-05; §7.10 C4). SME20596
+`daily_2026_08_05` is not a gap.
+
 ---
 
 ## 8. CV-1 schema and CV-2 extract: design (drafted 2026-11-30, read-only; for review)
 
 **Status:** Q25–Q31 AGREED 2026-11-30 (§8.8); Codex round 1 answered and Q32–Q35 AGREED (§8.9); Codex round 2 answered, Q36–Q38 AGREED, body revised to match, **review closed** after the measurement (§8.10). A design for Codex to review while CV-1b runs its 5 clean days (you chose to plan in
-parallel, 2026-11-30). **The gate is unchanged:** no CV-1 or CV-2 code, migration or grant before
-day 2's 5 clean days and the backfill (§7.11). Evidence: `~/philips_cv_evidence/sql/60`, `61` →
+parallel, 2026-11-30). **The gate (changed by you, 2026-11-30):** build, tests, local rehearsals
+and reviews go ahead now; nothing of CV-1 or CV-2 reaches prod (no pull, migration, grant or `.env`
+line) before day 2's 5 clean days and the backfill (§7.11, §7.16). C1-Philips (GE CT verifiers only)
+may go to prod earlier, once its review closes. Target: CV-1 and CV-2 live early in the week of
+2026-12-07. Evidence: `~/philips_cv_evidence/sql/60`, `61` →
 `out/60_cv12_design_facts.tsv`, `out/61_segment_shape.tsv` (read-only, counts only). It builds on
 §2 (design), §3 Q1–Q11, the codes plan (Q12–Q24) and the GE pipeline as built (`hhm_rpp_ge`
 migrations 007 and 009, `insight/cv/`, `insight/mri/`).
@@ -939,8 +983,10 @@ That repo's prod `.env` has no `INSIGHT_*` lines (cutover README). You add `INSI
 1. Codex review of this design: round 1 → `REVIEW-CV12-DESIGN-CODEX.md` (answered §8.9); round 2 →
    `REVIEW-CV12-DESIGN-CODEX-2.md` (answered §8.10). **Closed 2026-11-30**; CV-2's code review
    checks the build against §8.4 and the tests in §8.5.
-2. Gate: day 2's 5 clean days and the backfill (§7.11).
-3. C1-Philips in `hhm_rpp_ge`: build, tests, review, commit (before 010); you pull on prod; I check.
+2. Build now (steps 3–5 up to "commit"); the gate (day 2's 5 clean days and the backfill, §7.11)
+   applies to the prod steps only, except C1-Philips's pull.
+3. C1-Philips in `hhm_rpp_ge`: build, tests, review, commit (before 010); you pull on prod (allowed
+   before the gate); I check.
 4. 010: build, tests, rehearsal, review, commit; you apply (`status`, `up`, `roundtrip`,
    `up --apply`); I check read-only. Then the two grants (you).
 5. CV-2: build, tests, rehearsal, review, commit; `--dry-run` on prod (read-only) = independent
