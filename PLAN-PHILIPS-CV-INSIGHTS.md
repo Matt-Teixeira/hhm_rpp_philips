@@ -838,6 +838,21 @@ unchanged. **Rehearsal:** a local PostgreSQL 14 throwaway DB with the real runne
   so the code that runs the GE CT stage is the code that was checked. I also check the prod checkout
   read-only before the apply. **Why:** 010 writes the `pcv.*` catalog rows, and the current CT
   verifiers would count them.
+- **Built 2026-11-30** (`hhm_rpp_ge`, uncommitted at writing): `insight/ct_scope.js` holds CT's key
+  **families** (a key's first segment: 18 metric, 9 finding), written out, not computed; the three
+  verifiers select `split_part(key, sep, 1) = ANY(families)` and export `PHILIPS_AWARE`; CT findings'
+  log-only "not in the registry" list is scoped the same way. Families, not exact keys, so a stale row
+  inside a CT family still fails the checks. Tests: all 26 GE suites pass (counts unchanged;
+  `ct_scope.test.js` 10, replacing `cv_scope.test.js`); 13 mutations killed; local PG14 with
+  `standard_conforming_strings = off`. **On prod (read-only, `~/philips_cv_evidence/sql/72`): the old and
+  new selectors pick the same rows** (0 differences; 39 of 71 metric rows, 13 of 29 finding rows).
+- **Codex review C1-PHILIPS** (`REVIEW-C1-PHILIPS-CODEX.md`, of the working tree): **P1-1** HEAD was not
+  C1 (it wasn't committed yet): a process point, answered by the commit. **P2-1 accepted, fixed:**
+  families computed from the registries would drop a family when its last rule is retired
+  (`inventory.product`, `air_calibration_overdue` are alone in theirs), hiding the stale row; the lists
+  are now written out and a family leaves only by a reviewed edit after cleanup; a retirement test.
+  Codex also corrected the handoff: GE CV / MRI **stage** fingerprints run only in rehearsal, in one
+  `REPEATABLE READ` transaction. **Review closed** (findings converged; no confirmation round).
 
 ### 8.4 CV-2: the extract (`hhm_rpp_philips/insight/philips_cv/`)
 
