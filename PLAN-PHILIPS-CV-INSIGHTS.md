@@ -139,8 +139,9 @@ Not a CV defect, but due soon: the newest partition is `log.philips_cv_eventlog_
 | **Inventory** | software version, power-on hours (already extracted to `public.logfile_event_history_metadata` by `extract_memo_data.js`) | 20 |
 | Probably noise | `license checking failed` (730020000: 9,402 errors, 13 systems); UI commands (`Lowerpriority`, `StartViewing`, brake) | — |
 
-- **Power-on hours mix counters.** For SME00782 the max is 48,764 while the most common value is
-  1,156. What each counter measures needs checking (field service, §5).
+- **Power-on hours are per disk** (70000004 `SMART Data <disk>`); `extract_memo_data.js` stores
+  them as one series. That is most likely why SME00782's max is 48,764 while its most common value
+  is 1,156 (CV-2a, codes Q19). Which disk stands for the system is a field-service question (§5).
 
 ### 1.5 PHI in the log
 
@@ -319,7 +320,7 @@ You accepted every recommendation below as written on 2026-11-25. Each answer is
 |---|---|---|
 | **CV-0 Decide** ✅ AGREED 2026-11-25 | this plan; your answers to §3 | answers recorded as AGREED |
 | **CV-1b Ingest integrity** (this repo, plus a collector session) | Q2 parser fix; Q3 collector fix; Q4 backfill; tests on masked fixtures (`SME00001…`, lower-case `philips_cv/` folders) | on every sampled export, DB = the independent reader (rows and fields, both regex models, including `0xA0` / `\x05` records); no folder skipped (a folder without `.txe` holds the pointer); `DRY_RUN` rehearsal; Codex review closed; you deploy; 5 clean days; backfill DB = zip records |
-| **CV-2a Mapping** (read-only, parallel to CV-1b) | `PLAN-PHILIPS-CV-INSIGHTS-CODES.md`: every code with label, category, rule or ignore | mapping agreed |
+| **CV-2a Mapping** ✅ AGREED 2026-11-25 (read-only, parallel to CV-1b) | `PLAN-PHILIPS-CV-INSIGHTS-CODES.md`: every code with label, category, rule or ignore. Mapping drafted in `PLAN-PHILIPS-CV-INSIGHTS-CODES.md` (2026-11-25): 889 codes, 17 v1 metrics, questions Q12–Q24, AGREED 2026-11-25 | mapping agreed |
 | **CV-1 Schema** (`hhm_rpp_ge`) | C1-Philips; allowlist `api.philips_cv_*`; migration (Q7); `insight_writer` grant on `log.philips_cv_eventlog` (you run it) | tests; local rehearsal; review closed; you apply |
 | **CV-2 Extract** | `insight/philips_cv/` rules + extract with content dedupe + backfill from 2026-05-01 | dry run = independent SQL per system × metric; every code covered; review closed |
 | **CV-3 Derive** | daily (wall-clock days), coverage, capabilities, inventory, code labels | verifiers equal independent SQL; review closed |
@@ -339,9 +340,16 @@ push, in any repo.
   or `Auto MPPS Complete`?
 - What unit is `Run Data` `RunLength`, and why do only 14 systems log `Run Data`? (Software 8.2.x?)
 - What triggers "X-ray not possible" (510032770) on 23 systems? Which causes need service?
-- Which counters do the `Power-On Hours` memos report (SME00782: 48,764 vs 1,156)?
+- Power-on hours are per disk (SMART data of each IP-PC / host disk; CV-2a). Which disk's hours
+  stand for the system?
 - Is `license checking failed` (730020000) harmless noise?
-- Is `PSA died` / "Not connected to the Remote Support Server" a known remote-support outage?
+- Is `PSA died` (108,680 warnings on 23 systems) / "Not connected to the Remote Support Server" a
+  real, known remote-support outage?
+- What unit is `X-Ray duration Exposure`?
+- What units do the `X-Segment Statistics` counters use (UpTime and the times look like seconds;
+  load units, filament wear, Energy)? Is a rising `ArcingCounter` a service trigger?
+- What does `Device programming failure: X-ray Generator` (510610010) mean? 2 systems logged
+  219,452 errors.
 - What normal range does the detector temperature (0.1 °C units, e.g. 289) have?
 - Why does SME14784 sometimes create a `daily_*` folder without writing its `Event.zip` (30 times
   in 2026, §7.10)?
