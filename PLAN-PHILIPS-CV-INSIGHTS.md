@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean; the 12-01 00:18 run-log gap hit every app: a missing December partition, not counted). C1-Philips on prod (`70b541f`, §8.3). Migration 010 built, rehearsed and **reviewed: no findings** (`dfd5dea`, §8.2). Now: **build CV-2** (§8.4, §8.5); after the gate you apply 010, then CV-2 goes through its dry run on prod (§8.7).
+**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed, no findings (`dfd5dea`, §8.2). **CV-2 built, tested, rehearsed and committed; A1–A8 AGREED (§8.11)**. Now: the Codex review (`REVIEW-CV2-HANDOFF.md` → `REVIEW-CV2-CODEX.md`). After the gate: you apply 010 and the grants, then CV-2's dry run on prod (§8.7 step 5).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -1176,3 +1176,47 @@ counterexample from both rounds.
   views is detached. **AGREED.**
 - **Q38 (✱ replaces Q32's typed-memo digest). Rule C: memo payload is not identity**; outputs grouped
   into reports, the fuller wins, conflicting values are two reports. **AGREED.**
+
+### 8.11 CV-2 built (2026-12-01, `insight/philips_cv/`)
+
+**Files:** `rules.js` (`cv2a/mapping.js` lines 22–280 verbatim, plus registry, closed dims, fail-closed labels,
+memo codes), `identity.js`, `count.js`, `extract.js` (pure), `load.js` (DB), `verify.js` (independent SQL),
+`cli.js`; `labels_reviewed.js` and `verify_lists.js` generated from the codes plan by `tools/`;
+`procedure_allow.js` and `mask.js` from `cv2a/`; `insight/db.js` vendored byte-identical (at `insight/`, not
+`insight/philips_cv/`: it finds `.env` through `__dirname/..`). No stage hook, no `stage_wrapper.js`.
+
+**Tests** (`node --test insight/philips_cv/test/`, Node 16, no DB): 51 tests, every §8.5 unit case (both
+Codex rounds' counterexamples in both orders and both packagings; rebuild twice; correction by a later
+export; frozen day; 19 + 2 dims; watermark frontier with interleaving, a batch limit and a restart; memo
+NULL outside the 3 codes; labels and dims fail closed; classifier = `mapping.js` on all 261,857 CV-2a rows;
+db.js checksum). **Mutations: 28 of 28 killed** (one equivalent mutant removed by simplifying `span_days`).
+
+**Rehearsal** (local PG14, `~/philips_cv_evidence/cv12/cv2/README.md`): 001–010 with the real runner;
+127,010 masked rows of 3 systems (memo never selected), 72 synthetic 3-code memos. Dry run = independent
+SQL on 556 fact cells and 26 status cells, 0 differences. A failure in batch 2 leaves batch 1 only; resume;
+verify PASS; a second `--apply` adds 0 (ids and `extracted_at` unchanged); a frozen day is untouched and its
+touch counted; reconcile re-reads a changed group; every stored dim inside its closed vocabulary. Found and
+fixed on the way: the verify SQL ran 10+ minutes on nested loops over CTEs (row estimates of 1); it now
+runs with `SET LOCAL enable_nestloop = off` in its read-only transaction (23 s for the sample).
+
+**Prod facts read for the build** (read-only, counts only, `~/philips_cv_evidence/sql/76`): no fractional
+and no NULL host times in November; memo codes only on Information rows. **The 2026-05 and 2026-06 source
+partitions are no longer attached** (oldest: 2026-07), so CV-2's history starts at July (Q28); the dry run
+on prod measures what the first attached month misses.
+
+**Decisions taken in the build — AGREED 2026-12-01 (you accepted A1–A8 as built):**
+
+| # | Point in §8 | Default built |
+|---|---|---|
+| A1 | Who writes `philips_cv_codes`? (§8.2 "as `ge_mri_codes`", built by GE's derive) | CV-3, not CV-2. `label()` is built and tested now |
+| A2 | Q38 would merge two outputs that share no dim (biplane units in one second) into one report: double counts | An output joins a report only if it shares ≥ 1 slot and conflicts on none; an empty output joins the first. For `pcv.inventory` the slot is the field (`tube_serial`), the value the whole dim |
+| A3 | "tube_type from a reviewed list": no list exists (Q14 never read values) | `mapping.js`'s format check. **Read 2026-12-01 (approved; `~/philips_cv_evidence/sql/79` → `out/79`, tokens and counts only): one token on the attached months, `MRC`, 1,454 rows on 21 systems; 0 fail the format, 0 lack the field.** The format check stays; a new token shows as a new dim |
+| A4 | Rows of one identity can differ in raw text (`�` vs the real character) | Classify the normalised text, so facts are a function of identity |
+| A5 | Collision axis, `os:<source>` dims and uncoded `code_key` are text from the data | Closed lists (6 axes; the 46 sources of codes plan §5); else `other` / `os:other` |
+| A6 | sw_version: no capture time for `source_capture_datetime`; late commits | Re-read the whole metadata table each run (52k rows), insert-only, dedupe on sha256(system, host_datetime, value); `host_local` = `host_datetime` in `sites.time_zone_id` (default `America/New_York`, the parser's); `source_capture_datetime` = `host_datetime`. No cursor |
+| A7 | `philips_cv_days.views` undefined | Σ over seconds with rows of the views covering each (as `out/65`) |
+| A8 | The re-extract tool for a new `rule_version` | Deferred until a version 2 exists |
+
+Observed in the rehearsal, by design (for the review): one outlier time at the head of an export widens its
+stretch's span, and the seconds it newly covers become `resolved` (counts stay right; Q36's statuses do
+what they say).
