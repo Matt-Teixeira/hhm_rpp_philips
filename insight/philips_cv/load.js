@@ -25,10 +25,14 @@
 // insert-only, deduped on sha256(system_id, host_datetime, value); host_local = host_datetime in the site's
 // zone (the parser's default America/New_York). Code key 760060075; never part of a day rebuild.
 //
+// Derive's pending days (§9.2, Q40): in the same transaction, every day whose rebuild changed a fact and
+// every day run_meta added a fact on is recorded for derive (pending.js).
+//
 // Writes only as insight_writer. The dry run uses the same path with an in-memory store, read-only.
 const { pgp } = require("../db");
 const { RULE_VERSION, REGISTRY, MEMO_CODES, META_CODE_KEY, check_fact } = require("./rules");
 const { group_pass, prepare, build_day, diff, span_days, new_skipped, HISTORY_START, PART_END, day_of, next_day } = require("./extract");
+const { record_pending } = require("./pending");
 
 const JOB = "philips_cv_extract";
 const LOCK_KEY = "insight_philips_cv";
@@ -208,6 +212,7 @@ function db_store(t) {
         [x.system_id, x.local_day, x.n_exact, x.n_resolved, x.n_added, x.n_split, x.n_edge, x.views, x.rule_version]);
       }
     },
+    async record_pending(system_id, days) { await record_pending(t, system_id, days); },
     async frozen_touch(system_id, day) {
       await t.none(`INSERT INTO insight.philips_cv_days (system_id, local_day, frozen, frozen_touches, rule_version)
                     VALUES ($1, $2::date, true, 1, $3)
@@ -250,6 +255,7 @@ function mem_store() {
       for (const f of built.facts) { const k = `${f.metric_key}|${f.dim}`; cells.set(k, (cells.get(k) || 0) + 1); }
       days.set(`${built.day.system_id}|${built.day.local_day}`, { cells, day: built.day });
     },
+    async record_pending() {},
     async frozen_touch() {},
   };
 }
@@ -301,6 +307,7 @@ async function process_batch(conn, store, groups, { stats, log = () => {} }) {
     const rows = raw.map(prepare);
     const by_day = new Map(live.map((d) => [d, []]));
     for (const r of rows) by_day.get(day_of(r.t)).push(r);
+    const changed = [];
     const have_by_day = new Map();
     for (const f of have.facts) { const d = day_of(f.host_local); if (!have_by_day.has(d)) have_by_day.set(d, []); have_by_day.get(d).push(f); }
     for (const d of live) {
@@ -310,10 +317,12 @@ async function process_batch(conn, store, groups, { stats, log = () => {} }) {
       const built = build_day(system_id, d, cover(d), rs);
       const df = diff(old, built.facts);
       await store.write_day(df, built);
+      if (df.insert.length || df.update.length || df.delete.length) changed.push(d);
       stats.days_rebuilt++; stats.facts_inserted += df.insert.length; stats.facts_updated += df.update.length;
       stats.facts_deleted += df.delete.length; stats.facts_kept += df.keep;
       for (const k of ["n_exact", "n_resolved", "n_added", "n_split", "n_edge"]) stats.seconds_rebuilt[k] += built.day[k];
     }
+    if (changed.length) { await store.record_pending(system_id, changed); stats.days_pending += changed.length; }
   }
   if (JSON.stringify(await read_bounds(conn)) !== JSON.stringify(bounds)) {
     throw new Error("attached partitions changed during the batch; it is rolled back, rerun to freeze the detached days");
@@ -327,7 +336,7 @@ async function process_batch(conn, store, groups, { stats, log = () => {} }) {
 
 function new_stats(mode) {
   return { mode, groups: 0, reread: 0, rows: 0, stretches: 0, spans: 0, max_span_days: 0, batches: 0, days_rebuilt: 0, rows_read_for_days: 0,
-    facts_inserted: 0, facts_updated: 0, facts_deleted: 0, facts_kept: 0, frozen_touches: 0, skipped: new_skipped(),
+    facts_inserted: 0, facts_updated: 0, facts_deleted: 0, facts_kept: 0, frozen_touches: 0, days_pending: 0, skipped: new_skipped(),
     seconds_rebuilt: { n_exact: 0, n_resolved: 0, n_added: 0, n_split: 0, n_edge: 0 } };
 }
 
@@ -420,7 +429,12 @@ async function run_meta(c, systems, { write }) {
     existing = new Set(have.map((x) => `${x.system_id}|${x.h}`));
   }
   const m = meta_facts(rows, existing);
-  if (write) for (let i = 0; i < m.facts.length; i += CHUNK) await c.none(pgp.helpers.insert(m.facts.slice(i, i + CHUNK).map(fact_row), FACT_CS));
+  if (write) {
+    for (let i = 0; i < m.facts.length; i += CHUNK) await c.none(pgp.helpers.insert(m.facts.slice(i, i + CHUNK).map(fact_row), FACT_CS));
+    const days = new Map();
+    for (const f of m.facts) { if (!days.has(f.system_id)) days.set(f.system_id, new Set()); days.get(f.system_id).add(day_of(f.host_local)); }
+    for (const [s, ds] of days) await record_pending(c, s, [...ds].sort());
+  }
   return m;
 }
 

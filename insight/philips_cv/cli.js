@@ -15,6 +15,13 @@
 //   node insight/philips_cv/cli.js reconcile [--apply] [--system S]
 //       READ-ONLY without --apply: the groups of the attached months whose source (rows, max id) differs
 //       from their exports row (Q34). With --apply (confirmation as above): re-reads them.
+//   node insight/philips_cv/cli.js derive [--apply [--full]]
+//       CV-3 (§9). As insight_writer. Without --apply: a rehearsal in ONE transaction that is rolled back
+//       (full rebuild twice, the pending-days path, verify-derive on the uncommitted rows); asks for the
+//       database name. With --apply (database name, then APPLY): the days the extract recorded as pending
+//       (or every system with --full), then the codes if owed.
+//   node insight/philips_cv/cli.js verify-derive
+//       READ-ONLY. Daily, codes, the leak check and the derived queries against independent SQL / JS.
 // Output: counts, system ids, metric keys and closed-vocabulary dims only (§8.6).
 const crypto = require("crypto");
 const readline = require("readline");
@@ -30,20 +37,25 @@ function prev_month(now = new Date()) {
 }
 
 function args(argv, now = new Date()) {
-  const a = { cmd: "dry-run", apply: false, system: null, batches: null, from: null, to: null };
+  const a = { cmd: "dry-run", apply: false, full: false, system: null, batches: null, from: null, to: null };
   let i = 0;
-  if (argv[0] === "verify" || argv[0] === "reconcile") { a.cmd = argv[0]; i = 1; }
+  if (["verify", "reconcile", "derive", "verify-derive"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
   const val = (k) => { const v = argv[++i]; if (v === undefined) throw new Error(`${k} needs a value`); return v; };
   for (; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--dry-run") { if (a.cmd !== "dry-run") throw new Error("--dry-run is the default command only"); }
     else if (k === "--apply") a.apply = true;
+    else if (k === "--full") a.full = true;
     else if (k === "--system") { a.system = val(k); if (!/^[A-Z0-9_]+$/.test(a.system)) throw new Error("--system needs a system id"); }
     else if (k === "--batches") { const v = val(k); if (!/^[1-9]\d*$/.test(v)) throw new Error("--batches needs a positive integer"); a.batches = Number(v); }
     else if (k === "--from") { a.from = val(k); if (!DAY.test(a.from)) throw new Error("--from needs YYYY-MM-DD"); }
     else if (k === "--to") { a.to = val(k); if (!DAY.test(a.to)) throw new Error("--to needs YYYY-MM-DD"); }
     else throw new Error(`unknown argument ${k}`);
   }
+  if (a.full && a.cmd !== "derive") throw new Error("--full is only for derive");
+  if (a.cmd === "derive" && (a.system || a.batches || a.from || a.to)) throw new Error("derive takes only --apply and --full");
+  if (a.cmd === "derive" && a.full && !a.apply) throw new Error("--full needs --apply (the rehearsal always rebuilds in full)");
+  if (a.cmd === "verify-derive" && argv.length > 1) throw new Error("verify-derive takes no options");
   if (a.cmd === "dry-run" && a.apply) a.cmd = "apply";
   if (argv.includes("--dry-run") && a.apply) throw new Error("--dry-run and --apply exclude each other");
   if (a.cmd === "verify" && (a.apply || a.batches || a.from || a.to)) throw new Error("verify takes only --system");
@@ -94,9 +106,9 @@ async function dry_run(db, { from, to, system = null, log = () => {} }) {
 }
 
 // Typed confirmation before any writer run (as GE's insight CLIs).
-async function confirm(db, { what = "EXTRACT", input = process.stdin, out = (s) => process.stdout.write(s) } = {}) {
+async function confirm(db, { what = "EXTRACT", apply = true, input = process.stdin, out = (s) => process.stdout.write(s) } = {}) {
   const t = await db.one("SELECT current_database() AS db, current_user AS usr");
-  out(`target: database=${t.db} host=${process.env.PG_HOST} user=${t.usr} — Philips CV ${what} APPLY (writes)\n`);
+  out(`target: database=${t.db} host=${process.env.PG_HOST} user=${t.usr} — Philips CV ${what} ${apply ? "APPLY (writes)" : "REHEARSAL (rolled back)"}\n`);
   const rl = readline.createInterface({ input, terminal: false });
   const it = rl[Symbol.asyncIterator]();
   const ask = async (q) => {
@@ -108,7 +120,7 @@ async function confirm(db, { what = "EXTRACT", input = process.stdin, out = (s) 
   };
   try {
     if ((await ask("Type the database name to continue: ")) !== t.db) throw new Error("database name mismatch: aborted");
-    if ((await ask("Type APPLY to write: ")) !== "APPLY") throw new Error("not confirmed: aborted");
+    if (apply && (await ask("Type APPLY to write: ")) !== "APPLY") throw new Error("not confirmed: aborted");
   } finally {
     rl.close();
   }
@@ -120,7 +132,7 @@ async function main() {
   const a = args(process.argv.slice(2));
   const { connect } = require("../db");
   const load = require("./load");
-  const ro = a.cmd === "dry-run" || a.cmd === "verify" || (a.cmd === "reconcile" && !a.apply);
+  const ro = a.cmd === "dry-run" || a.cmd === "verify" || a.cmd === "verify-derive" || (a.cmd === "reconcile" && !a.apply);
   const db = connect(ro ? "readonly" : "writer", { statementTimeoutMs: 1800000, applicationName: "insight_philips_cv" });
   try {
     if (a.cmd === "dry-run") {
@@ -136,6 +148,29 @@ async function main() {
       print(r);
       console.log(`verify (read-only): ${r.ok ? "PASS" : "FAIL"}`);
       if (!r.ok) process.exitCode = 1;
+      return;
+    }
+    if (a.cmd === "verify-derive") {
+      await assert_read_only(db);
+      const r = await db.task((c) => require("./verify_derive").verify_derive(c));
+      print(r);
+      console.log(`verify-derive (read-only): ${r.ok ? "PASS" : "FAIL"}`);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
+    if (a.cmd === "derive") {
+      const { run_derive } = require("./derive");
+      const { verify_derive } = require("./verify_derive");
+      await confirm(db, { what: "DERIVE", apply: a.apply });
+      const r = await run_derive(db, { mode: a.apply ? "apply" : "rehearse", full: a.full, run_id: crypto.randomUUID(), verify: verify_derive,
+        log: (s) => console.log(s) });
+      print(r);
+      if (r.skipped) process.exitCode = 1;
+      else if (!a.apply) {
+        const ok = r.second_pass_identical && r.pending_days_identical && r.verified && r.verified.ok;
+        console.log(`derive rehearsal (rolled back): ${ok ? "PASS" : "FAIL"}`);
+        if (!ok) process.exitCode = 1;
+      }
       return;
     }
     if (a.cmd === "reconcile" && !a.apply) {

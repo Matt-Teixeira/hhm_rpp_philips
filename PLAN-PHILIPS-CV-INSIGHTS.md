@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed, no findings (`dfd5dea`, §8.2). **CV-2 built, tested, rehearsed and committed; A1–A8 AGREED (§8.11)**. Codex review: three P2, all fixed and re-rehearsed, review closed (§8.12). After the gate: you apply 010 and the grants, then CV-2's dry run on prod (§8.7 step 5).
+**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed, no findings (`dfd5dea`, §8.2). **CV-2 built, tested, rehearsed and committed; A1–A8 AGREED (§8.11)**. Codex review: three P2, all fixed and re-rehearsed, review closed (§8.12). **CV-3 (§9): Q40–Q46 AGREED; built, tested, rehearsed (§9.5); next: one Codex review (`REVIEW-CV3-HANDOFF.md`).** After the gate: you apply 010 and the grants, then CV-2's dry run on prod (§8.7 step 5).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -1240,4 +1240,114 @@ cells, 0 differences; accuracy over 18 final days (23,930 seconds, 3.37 % not ex
 24,317 rebuilt seconds; a new group goes through one batch with the bounds read twice, verify PASS;
 October re-attached, a fuller view of the frozen day 2026-10-30 leaves it untouched (touches 2); a further
 `--apply` adds nothing.
+
+
+---
+
+## 9. CV-3 derive: design (drafted 2026-12-01; Q40–Q46 AGREED 2026-12-01: the recommendation in each)
+
+**What CV-3 is** (§4): from the facts, build `insight.philips_cv_daily` and `insight.philips_cv_codes`
+(both already created by 010, so **no migration**), plus read-only derived queries for coverage,
+capabilities, inventory and accuracy. The precedent is GE MRI-3 (`hhm_rpp_ge` PLAN-MRI §8: built,
+reviewed, on prod). Code in `insight/philips_cv/`; nothing in the `PHILIPS_CV` job loads it until CV-5.
+
+### 9.1 What it builds
+
+- **`philips_cv_daily`**: per system, device day, metric and dim: `n` = facts; for the valued metrics
+  (`pcv.temperature`, `pcv.tube_counter`) `value_sum / min / max / last`; `first_at / last_at` = the
+  first and last device time. Device day = `host_local::date` (010's CHECK). Rebuilt **per pending
+  system-day** (§9.2): delete that day's rows, insert the GROUP BY, in one transaction per system.
+- **`philips_cv_codes`**, rebuilt in full when owed: one row per `code_key` of the facts: `n`, `systems`,
+  `first_seen / last_seen` (device time), `error_type` (the most common; ties by `COLLATE "C"`),
+  `category` and `viewer_group` (Q43), `label` = `rules.js label()` (reviewed, or `<group> code <n>`:
+  never text from the data, Q35), `label_reviewed`, `rule_version`.
+- **Derived queries** (read-only SQL, no tables, as MRI Q-D2; CV-6 turns them into `api` views):
+  - **coverage** per system-day: the union of the export spans that day (seconds covered, intervals),
+    `no data` / `partial` / `full` (Q41), with the day's accuracy from `philips_cv_days` (seconds per
+    status, frozen);
+  - **capabilities** per system × metric: first / last day, days, n (from daily);
+  - **inventory** per system: current tube type, tube and generator serial hashes, software version
+    (and when each was first / last seen); the serial history, for CV-4's "serial changed" finding.
+- **Commands:** `cli.js derive` (read-only rehearsal in a rolled-back transaction: counts + verify),
+  `derive --apply [--full]` (DB name, then APPLY), `verify-derive` (read-only). Same advisory lock as the
+  extract, so extract and derive never overlap.
+
+### 9.2 Which days are rebuilt (Q40)
+
+As GE (`hhm_rpp_ge/insight/pending.js`): the **extract records the pending work in the same transaction
+as the facts**, in `insight.job_state` row `philips_cv_derive`: `{ pending: { system: [days] | "full" },
+codes_pending: true }`. A day is pending when its rebuild inserted, updated or deleted a fact, or when
+`run_meta` inserted a software-version fact on it. Derive clears each system in that system's
+transaction; `codes_pending` is cleared only by a successful codes rebuild. A system with > 31 pending
+days is rebuilt in full (same result). This is a small change to CV-2's `load.js` (`process_batch`,
+`run_meta`), tested and in CV-3's review.
+
+### 9.3 Checks (`verify_derive.js`, read-only)
+
+| Check | Compares |
+|---|---|
+| A | daily = a plain GROUP BY over the facts, every column, both directions (multisets) |
+| B | codes = SQL over the facts + the category map typed as a `VALUES` list; label = the reviewed label or exactly `<group> code <key>` |
+| C | the leak check (as MRI E): every stored label in one of the two forms; every daily dim inside its closed vocabulary (`rules.js` `DIMS`, re-checked as SQL patterns) |
+| D | each derived query = an independent JS computation from the facts / spans (multisets, as MRI P2-1) |
+| E | pending: after `derive --apply`, a full rebuild changes nothing (fingerprints equal) |
+
+Rehearsal on the CV-2 local cluster: `derive` twice (identical), pending path = `--full`, a new day /
+new code / failed codes rebuild (owed, redone next run), verify PASS. Then, read-only on prod, B's SQL
+vs JS once facts exist (after CV-2's first `--apply`).
+
+### 9.4 Questions (recommendation first)
+
+- **Q40 Pending days.** **Recommended:** the GE protocol above (extract writes pending in its batch
+  transaction). Not chosen: derive diffing `philips_cv_days.rebuilt_at` against a time watermark: no
+  CV-2 change, but it misses `run_meta`'s facts (no days row) and relies on clock order.
+- **Q41 Coverage.** **Recommended:** a day's coverage = the union of its spans (`lo`–`hi`, device time;
+  a stretch is continuous log, the gaps between files in one capture are not covered, §8.4 P2-6).
+  `no data` = 0 s, `full` = the union covers 00:00:00–23:59:59, else `partial` with the seconds. A
+  `no data` day is never shown as quiet (§2 item 5). Today's day is `partial` until it ends.
+- **Q42 Derived queries, not tables.** **Recommended:** as MRI Q-D2 (small, always consistent, no
+  migration). Revisit only if a query exceeds ~1 s on all history.
+- **Q43 Category and group per code.** The facts hold `code_key`, not the category. **Recommended:** a
+  generated map `code_categories.js` from CV-2a (`~/philips_cv_evidence/cv2a/out/11_classified.tsv`):
+  891 codes, each with one normalised category (only 2 codes have a second one, a 1-row parse artifact
+  each: the larger wins); group = `GROUP[category]`. Uncoded `os:<source>` keys: category = the source,
+  group `os`. A code not in the map: category `other`, group `other`, label `other code <n>`; a later
+  map update fills it. Not chosen: reading the category from the source at derive time (exact, but a
+  scan of the source per codes rebuild, and nothing for detached months).
+- **Q44 `value_last` and ties.** **Recommended:** the value of the latest fact by `host_local`, then
+  `occurrence`, then `event_hash` (content only, no ids). For `pcv.tube_counter` that is the day's last
+  reading (counters are cumulative); for `pcv.temperature` the last sample.
+- **Q45 Device clock.** **Recommended:** no clock table in v1 (as MRI Q-D4, GE CV K1): days, coverage and
+  inventory are device wall-clock, each within one system. The viewer labels times as device time.
+- **Q46 How derive runs before CV-5.** **Recommended:** by hand after each extract `--apply`
+  (`derive --apply`); CV-5's stage runs extract → derive in one job, with the same pending protocol.
+
+**Files** (new): `derive.js` (daily + codes, the pending protocol), `derived_sql.js` (coverage,
+capabilities, inventory), `code_categories.js` + `tools/build_code_categories.js` (from CV-2a),
+`verify_derive.js`, `test/derive.test.js`; changed: `load.js` (pending), `cli.js` (3 commands).
+**Review:** one Codex round on the build (design and code together, as MRI-3), after you answer Q40–Q46.
+
+### 9.5 CV-3 built (2026-12-01)
+
+**Files:** new `pending.js`, `derive.js`, `derived_sql.js`, `code_categories.js` (891 codes; one, `Mercury`,
+1 row, is `other` as in CV-2a) + `tools/build_code_categories.js`, `verify_derive.js`, `test/derive.test.js`;
+changed `load.js` (the extract records pending days: `store.record_pending` per system and batch; `run_meta`
+per inserted day; `stats.days_pending`), `cli.js` (`derive`, `derive --apply [--full]`, `verify-derive`),
+`test/helpers.js`. Codes `n` = counted events (distinct system, device time, identity, occurrence), since one
+event can emit several facts. Codes of uncoded rows (`os:<source>`): category = the source, group `os`,
+label `os code os:<source>`.
+
+**Tests:** 65 (10 new): the pending merge and the extract recording it (an unchanged re-read records
+nothing), codes (sums, error_type ties, map / os / unknown codes, labels), the leak check, coverage
+(midnight, adjacent seconds, gap day, full day, accuracy joined), capabilities, inventory (biplane, a
+replaced serial), multiset compare, the generated map (= regeneration from CV-2a), the CLI.
+
+**Rehearsal** (local PG14 of §8.11/§8.12, masked; `~/philips_cv_evidence/cv12/cv3/rehearse3.sh` →
+`rehearse3.log`): `derive` (rolled back) PASS: 3 systems, 2,333 daily rows, 204 codes (58 reviewed
+labels), second pass identical, pending-days path identical, verify A–D 0 differences; `--apply` with
+nothing pending does nothing; `--apply --full` then `verify-derive` PASS (D: coverage 23, capabilities 40,
+inventory 12 rows); a new export → the extract records 2 pending days → derive rebuilds only those
+(pending path = `--full`, both fingerprints); a new code gets `other` / `other code 999000001`; a forced
+codes failure leaves the daily done and `codes_pending` true, the next run rebuilds the codes and clears it,
+the run after does nothing; verify PASS throughout.
 

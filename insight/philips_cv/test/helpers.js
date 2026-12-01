@@ -4,6 +4,7 @@
 const { group_pass, prepare, build_day, diff, span_days, day_of, next_day } = require("../extract");
 const { process_batch, new_stats, LIGHT_SQL, DAY_ROWS_SQL, ATTACHED_SQL, gkey } = require("../load");
 const { MEMO_CODES } = require("../rules");
+const { merge_pending } = require("../pending");
 
 const DAY = "2026-11-03";
 const code_of = (sym) => 990000000 + [...sym].reduce((s, c) => s * 131 + c.charCodeAt(0), 7) % 9999999;
@@ -90,7 +91,7 @@ function fake_conn(source_groups, { bounds = ["DEFAULT"] } = {}) {
 // A store with db_store's semantics (ids kept, diff applied, frozen days, skipped) over Maps.
 function fake_store() {
   let next = 1;
-  const st = { exports: new Map(), spans: new Map(), facts: new Map(), days: new Map() };
+  const st = { exports: new Map(), spans: new Map(), facts: new Map(), days: new Map(), pending: {} };
   return {
     st,
     async exports(keys) { return new Map(keys.map((k) => [gkey(k.system_id, k.g), st.exports.get(gkey(k.system_id, k.g))]).filter((x) => x[1])); },
@@ -115,6 +116,7 @@ function fake_store() {
       for (const f of d.insert) { const id = String(next++); st.facts.set(id, { ...f, id }); }
       if (built) st.days.set(`${built.day.system_id}|${built.day.local_day}`, { ...built.day, frozen: false, frozen_touches: 0 });
     },
+    async record_pending(system_id, days) { st.pending = merge_pending(st.pending, system_id, days); },
     async frozen_touch(system_id, day) {
       const k = `${system_id}|${day}`;
       const d = st.days.get(k) || { system_id, local_day: day, frozen_touches: 0 };
