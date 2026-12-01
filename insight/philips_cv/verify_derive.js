@@ -59,13 +59,16 @@ function coverage_js(spans, days) {
     range.set(s, r ? [d < r[0] ? d : r[0], d > r[1] ? d : r[1]] : [d, d]);
   }
   const dmap = new Map(days.map((x) => [`${x.system_id}|${x.local_day}`, x]));
+  const max_hi = new Map();
+  for (const s of spans) if (!max_hi.has(s.system_id) || s.hi > max_hi.get(s.system_id)) max_hi.set(s.system_id, s.hi);
   const out = [];
   for (const [s, [first, last]] of range) {
     for (let d = first; d <= last; d = day_add(d, 1)) {
+      const ended = max_hi.get(s) >= `${day_add(d, 1)}T00:00:00`; // the device logged past the day (P2-3)
       const c = cov.get(`${s}|${d}`);
       const dy = dmap.get(`${s}|${d}`);
       out.push({ system_id: s, local_day: d, covered_seconds: c ? c.covered : 0, intervals: c ? c.intervals : 0,
-        state: !c ? "no_data" : c.covered >= 86400 ? "full" : "partial",
+        state: !c ? "no_data" : c.covered >= 86400 && ended ? "full" : "partial",
         n_exact: dy ? dy.n_exact : null, n_resolved: dy ? dy.n_resolved : null, n_added: dy ? dy.n_added : null,
         n_split: dy ? dy.n_split : null, n_edge: dy ? dy.n_edge : null, frozen: dy ? dy.frozen : false });
     }
@@ -103,9 +106,11 @@ function inventory_js(inv) {
     c.n += Number(r.n);
   }
   const rows = [...m.values()];
-  const last_day = new Map();
-  for (const r of rows) { const k = `${r.system_id}|${r.field}`; const d = r.last_seen.slice(0, 10); if (!last_day.has(k) || d > last_day.get(k)) last_day.set(k, d); }
-  return rows.map((r) => ({ ...r, n: String(r.n), current: r.last_seen.slice(0, 10) === last_day.get(`${r.system_id}|${r.field}`) }));
+  // hardware: the field's last day (biplane); sw_version: the latest observation time (P2-2)
+  const mark = (r) => (r.field === "sw_version" ? r.last_seen : r.last_seen.slice(0, 10));
+  const latest = new Map();
+  for (const r of rows) { const k = `${r.system_id}|${r.field}`; if (!latest.has(k) || mark(r) > latest.get(k)) latest.set(k, mark(r)); }
+  return rows.map((r) => ({ ...r, n: String(r.n), current: mark(r) === latest.get(`${r.system_id}|${r.field}`) }));
 }
 
 // C: one stored code / daily dim -> null (fine) or the reason.
@@ -141,7 +146,7 @@ const A_SQL = `
 
 // $1 / $2: the category map (keys, categories); $3 / $4: GROUP (categories, groups); $5 / $6: reviewed labels.
 const B_SQL = `
-  WITH e AS (SELECT DISTINCT code_key, system_id, host_local, event_hash, occurrence, error_type FROM insight.philips_cv_facts),
+  WITH e AS (SELECT DISTINCT code_key, system_id, source_capture_datetime, source_id, host_local, error_type FROM insight.philips_cv_facts),
   et AS (
     SELECT DISTINCT ON (code_key) code_key, error_type FROM (
       SELECT code_key, error_type, count(*) AS k FROM e WHERE error_type IS NOT NULL GROUP BY 1, 2) z
@@ -163,6 +168,9 @@ const B_SQL = `
   have AS (SELECT code_key, category, viewer_group, error_type, label, label_reviewed, n, systems, first_seen AS fs, last_seen AS ls, rule_version
            FROM insight.philips_cv_codes)
   SELECT (SELECT count(*) FROM want)::int AS codes,
+         -- the event key's premise: one source row = one counted event (one second, one identity)
+         (SELECT count(*) FROM (SELECT 1 FROM insight.philips_cv_facts GROUP BY system_id, source_capture_datetime, source_id
+                                HAVING count(DISTINCT (host_local, event_hash)) > 1) z)::int AS shared_sources,
          (SELECT count(*) FROM (SELECT * FROM want EXCEPT ALL SELECT * FROM have) x)::int AS missing,
          (SELECT count(*) FROM (SELECT * FROM have EXCEPT ALL SELECT * FROM want) y)::int AS extra`;
 
@@ -189,7 +197,7 @@ async function verify_derive(c) {
     capabilities: same_rows(await c.any(CAPABILITIES_SQL, [null]), capabilities_js(daily)),
     inventory: same_rows(await c.any(INVENTORY_SQL, [null]), inventory_js(daily.filter((r) => r.metric_key === "pcv.inventory"))),
   };
-  out.ok = !out.A.missing && !out.A.extra && !out.B.missing && !out.B.extra && !bad_labels && !bad_dims
+  out.ok = !out.A.missing && !out.A.extra && !out.B.missing && !out.B.extra && !out.B.shared_sources && !bad_labels && !bad_dims
     && Object.values(out.D).every((x) => !x.diffs);
   return out;
 }

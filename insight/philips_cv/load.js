@@ -184,7 +184,8 @@ function db_store(t) {
     },
     async existing(system_id, days) {
       const facts = await t.any(`SELECT id::text AS id, to_char(host_local, 'YYYY-MM-DD"T"HH24:MI:SS') AS host_local, encode(event_hash, 'hex') AS event_hash,
-                                        occurrence, metric_key, dim, code_key, error_type, value_num, status, rule_version
+                                        occurrence, metric_key, dim, code_key, error_type, value_num, status, rule_version,
+                                        source_id::text AS source_id, ${G("source_capture_datetime")} AS source_capture_datetime
                                  FROM insight.philips_cv_facts
                                  WHERE system_id = $1 AND host_local >= $2::date::timestamp AND host_local < ($3::date + 1)::timestamp
                                    AND host_local::date = ANY($4::date[]) AND NOT (metric_key = 'pcv.inventory' AND code_key = $5)`,
@@ -198,8 +199,10 @@ function db_store(t) {
           [d.delete.map((f) => f.id), [...new Set(d.delete.map((f) => f.host_local))]]);
       }
       for (const f of d.update) {
-        await t.none(`UPDATE insight.philips_cv_facts SET code_key = $3, error_type = $4, value_num = $5, status = $6, rule_version = $7, extracted_at = now()
-                      WHERE id = $1 AND host_local = $2::timestamp`, [f.id, f.host_local, f.code_key, f.error_type, f.value_num, f.status, f.rule_version]);
+        await t.none(`UPDATE insight.philips_cv_facts SET code_key = $3, error_type = $4, value_num = $5, status = $6, rule_version = $7,
+                        source_id = $8, source_capture_datetime = $9::timestamptz, extracted_at = now()
+                      WHERE id = $1 AND host_local = $2::timestamp`,
+        [f.id, f.host_local, f.code_key, f.error_type, f.value_num, f.status, f.rule_version, f.source_id, f.source_capture_datetime]);
       }
       for (let i = 0; i < d.insert.length; i += CHUNK) await t.none(pgp.helpers.insert(d.insert.slice(i, i + CHUNK).map(fact_row), FACT_CS));
       if (built) {

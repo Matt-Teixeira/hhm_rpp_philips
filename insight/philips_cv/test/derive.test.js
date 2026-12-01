@@ -14,7 +14,9 @@ const { GROUP } = require("../rules");
 const { LABELS } = require("../labels_reviewed");
 const { build, render, DEFAULT_TSV } = require("../tools/build_code_categories");
 const { args } = require("../cli");
-const { row, group, fake_store, batch } = require("./helpers");
+const { row, group, fake_store, batch, run } = require("./helpers");
+const { TUBE_COUNTERS } = require("../rules");
+const { diff } = require("../extract");
 
 const G1 = "2026-11-03T12:00:00.000000Z";
 const G2 = "2026-11-04T12:00:00.000000Z";
@@ -99,13 +101,14 @@ test("Q41 coverage: union of spans per day, across midnight, adjacent seconds jo
     { system_id: "S1", lo: "2026-11-02T01:00:01", hi: "2026-11-02T02:00:00" },      // one second later: joins
     { system_id: "S1", lo: "2026-11-02T00:30:00", hi: "2026-11-02T00:40:00" },      // inside: nothing added
     { system_id: "S1", lo: "2026-11-04T00:00:00", hi: "2026-11-04T23:59:59" },      // a full day after a gap day
+    { system_id: "S1", lo: "2026-11-05T08:00:00", hi: "2026-11-05T08:00:00" },      // ... ended: the device logged past it
     { system_id: "S2", lo: "2026-11-02T10:00:00", hi: "2026-11-02T10:00:00" },      // one second
   ];
   const days = [{ system_id: "S1", local_day: "2026-11-02", n_exact: 7, n_resolved: 0, n_added: 0, n_split: 1, n_edge: 2, frozen: false }];
   const r = coverage_js(spans, days);
   const at = (s, d) => r.find((x) => x.system_id === s && x.local_day === d);
   assert.deepStrictEqual(r.map((x) => `${x.system_id} ${x.local_day} ${x.state}`),
-    ["S1 2026-11-01 partial", "S1 2026-11-02 partial", "S1 2026-11-03 no_data", "S1 2026-11-04 full", "S2 2026-11-02 partial"]);
+    ["S1 2026-11-01 partial", "S1 2026-11-02 partial", "S1 2026-11-03 no_data", "S1 2026-11-04 full", "S1 2026-11-05 partial", "S2 2026-11-02 partial"]);
   assert.deepStrictEqual([at("S1", "2026-11-01").covered_seconds, at("S1", "2026-11-01").intervals], [7200, 1]);
   assert.deepStrictEqual([at("S1", "2026-11-02").covered_seconds, at("S1", "2026-11-02").intervals], [7201, 1]);
   assert.strictEqual(at("S1", "2026-11-04").covered_seconds, 86400);
@@ -160,3 +163,62 @@ test("cli: derive / derive --apply [--full] / verify-derive", () => {
   assert.strictEqual(args(["verify-derive"]).cmd, "verify-derive");
 });
 
+
+test("CV-3 review P2-3: a fully covered day is full only once the device has logged past it", () => {
+  const day = { system_id: "S", lo: "2026-12-01T00:00:00", hi: "2026-12-01T23:59:59" };
+  const before = coverage_js([day], []);
+  assert.deepStrictEqual(before.map((x) => [x.local_day, x.covered_seconds, x.state]), [["2026-12-01", 86400, "partial"]]);
+  const after = coverage_js([day, { system_id: "S", lo: "2026-12-02T00:00:00", hi: "2026-12-02T00:00:00" }], []);
+  assert.deepStrictEqual(after.map((x) => [x.local_day, x.state]), [["2026-12-01", "full"], ["2026-12-02", "partial"]]);
+  // one span running past midnight also ends the day
+  const across = coverage_js([{ system_id: "S", lo: "2026-12-01T00:00:00", hi: "2026-12-02T00:10:00" }], []);
+  assert.deepStrictEqual(across.map((x) => [x.local_day, x.state]), [["2026-12-01", "full"], ["2026-12-02", "partial"]]);
+});
+
+test("CV-3 review P2-2: a same-day software upgrade leaves only the new version current; hardware keeps the day rule", () => {
+  const r = inventory_js([
+    { system_id: "S", dim: "sw_version=1.0", n: "1", first_at: "2026-12-01T09:00:00", last_at: "2026-12-01T09:00:00" },
+    { system_id: "S", dim: "sw_version=2.0", n: "1", first_at: "2026-12-01T15:00:00", last_at: "2026-12-01T15:00:00" },
+    { system_id: "S", dim: "tube_serial=aaaaaaaaaa", n: "1", first_at: "2026-12-01T09:00:00", last_at: "2026-12-01T09:00:00" },
+    { system_id: "S", dim: "tube_serial=bbbbbbbbbb", n: "1", first_at: "2026-12-01T15:00:00", last_at: "2026-12-01T15:00:00" },
+  ]);
+  const cur = (v) => r.find((x) => x.value === v).current;
+  assert.deepStrictEqual([cur("1.0"), cur("2.0"), cur("aaaaaaaaaa"), cur("bbbbbbbbbb")], [false, true, true, true]);
+});
+
+// codes n (CV-3 review P2-1): counted events = distinct (system, source capture, source id), as CODES_ROWS_SQL.
+const events_of = (facts, code) => new Set(facts.filter((f) => f.code_key === code).map((f) => `${f.system_id}|${f.source_capture_datetime}|${f.source_id}`)).size;
+const XSEG = { error_type: "Information", technical_event_id: 10000015, category: "X-Ray Generator", description: "X-Segment Statistics" };
+const memo = (unit, base) => `XSUnitName = ADU; UnitSerialNumber = ${unit}; ${TUBE_COUNTERS.map((c, i) => `${c} = ${base + i}`).join("; ")}; CFactorLargeFocus = 0.99`;
+
+test("CV-3 review P2-1: codes n counts events: one 19-counter report = 1, two biplane units = 2, a copied export changes nothing", () => {
+  const one = run([group("S", G1, [row("10:00:10", "P"), row("10:00:05", { ...XSEG, memo: memo("U1", 100) }), row("10:00:00", "Q")])]);
+  assert.strictEqual(one.facts.filter((f) => f.metric_key === "pcv.tube_counter").length, 19);
+  assert.strictEqual(events_of(one.facts, "10000015"), 1);
+  const two = run([group("S", G1, [row("10:00:10", "P"), row("10:00:05", { ...XSEG, memo: memo("U1", 100) }), row("10:00:05", { ...XSEG, memo: memo("U2", 500) }), row("10:00:00", "Q")])]);
+  const tube = two.facts.filter((f) => f.metric_key === "pcv.tube_counter");
+  assert.strictEqual(tube.length, 38);
+  assert.ok(tube.every((f) => f.occurrence === 1), "the per-dimension occurrence can't tell the two units apart");
+  assert.strictEqual(events_of(two.facts, "10000015"), 2);
+  const rows = () => [row("10:00:10", "P"), row("10:00:05", { ...XSEG, memo: memo("U1", 100) }), row("10:00:05", { ...XSEG, memo: memo("U2", 500) }), row("10:00:00", "Q")];
+  const copied = run([group("S", G1, rows()), group("S", G2, rows())]);
+  assert.strictEqual(events_of(copied.facts, "10000015"), 2);
+  assert.strictEqual(events_of(copied.facts, String(require("./helpers").code_of("P"))), 1);
+});
+
+test("CV-3 review P2-1: a rebuild that moves an event's source row updates it, so two events never share a source", async () => {
+  // G2 first: X once at 10:00:03 (whole); then G1, an earlier capture, holds a non-nested whole view: X twice
+  const g2 = group("S", G2, [row("10:00:05", "A"), row("10:00:03", "X"), row("10:00:03", "Y"), row("10:00:01", "B")]);
+  const g1 = group("S", G1, [row("10:00:06", "C"), row("10:00:03", "X"), row("10:00:03", "Z"), row("10:00:00", "D")]);
+  const store = fake_store();
+  await batch(store, [g2], [g2]);
+  const s = await batch(store, [g1, g2], [g1]);
+  const xs = [...store.st.facts.values()].filter((f) => f.code_key === String(require("./helpers").code_of("X")));
+  assert.strictEqual(xs.length, 2);
+  assert.strictEqual(new Set(xs.map((f) => `${f.source_capture_datetime}|${f.source_id}`)).size, 2);
+  assert.ok(s.facts_updated >= 1, "occurrence 1 moved to G1's row: an update, not a keep");
+  // diff: a changed source is an update
+  const f = { host_local: "t", event_hash: "h", occurrence: 1, metric_key: "m", dim: "", code_key: "1", error_type: null, value_num: null, status: "exact", rule_version: 1, source_id: 5, source_capture_datetime: "g1" };
+  assert.strictEqual(diff([{ ...f, id: "9", source_id: "4" }], [f]).update.length, 1);
+  assert.strictEqual(diff([{ ...f, id: "9", source_id: "5" }], [f]).keep, 1);
+});

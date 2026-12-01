@@ -89,9 +89,12 @@ function build_day(system_id, day, spans, rows, { rule_version = RULE_VERSION } 
 }
 
 const fact_key = (f) => `${f.host_local}|${f.event_hash}|${f.occurrence}|${f.metric_key}|${f.dim}`;
+// The source too (CV-3 review P2-1): one counted event's facts share one source row and different events have
+// different rows, so the stored source must follow the rebuild for (system, capture, source_id) to stay an event key.
 const same = (a, b) => a.code_key === b.code_key && (a.error_type || null) === (b.error_type || null)
   && (a.value_num == null ? b.value_num == null : b.value_num != null && Number(a.value_num) === Number(b.value_num))
-  && a.status === b.status && Number(a.rule_version) === Number(b.rule_version);
+  && a.status === b.status && Number(a.rule_version) === Number(b.rule_version)
+  && String(a.source_id) === String(b.source_id) && a.source_capture_datetime === b.source_capture_datetime;
 
 // existing: stored facts ({ id, ...same fields }); built: build_day facts. Equal rows are left alone
 // (their id and extracted_at stay); a changed row is updated in place.

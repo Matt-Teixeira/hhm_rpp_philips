@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed, no findings (`dfd5dea`, §8.2). **CV-2 built, tested, rehearsed and committed; A1–A8 AGREED (§8.11)**. Codex review: three P2, all fixed and re-rehearsed, review closed (§8.12). **CV-3 (§9): Q40–Q46 AGREED; built, tested, rehearsed (§9.5); next: one Codex review (`REVIEW-CV3-HANDOFF.md`).** After the gate: you apply 010 and the grants, then CV-2's dry run on prod (§8.7 step 5).
+**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed, no findings (`dfd5dea`, §8.2). **CV-2 built, tested, rehearsed and committed; A1–A8 AGREED (§8.11)**. Codex review: three P2, all fixed and re-rehearsed, review closed (§8.12). **CV-3 (§9): built `a4d9376`; Codex review: three P2, fixed and re-rehearsed, closed (§9.6).** After the gate: you apply 010 and the grants, then CV-2's dry run on prod (§8.7 step 5).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -1350,4 +1350,23 @@ inventory 12 rows); a new export → the extract records 2 pending days → deri
 (pending path = `--full`, both fingerprints); a new code gets `other` / `other code 999000001`; a forced
 codes failure leaves the daily done and `codes_pending` true, the next run rebuilds the codes and clears it,
 the run after does nothing; verify PASS throughout.
+
+### 9.6 Codex review CV-3 (2026-12-01, `REVIEW-CV3-CODEX.md`): three P2, fixed, closed
+
+One round, on `a4d9376`. No P1, no P3; the pending protocol, daily, labels and PHI routes confirmed. All three
+accepted and fixed; the review closes on the fixes (no confirmation round).
+
+| # | Finding | Answer | Fix |
+|---|---|---|---|
+| P2-1 | Codes `n` counted distinct (system, time, identity, occurrence), but the occurrence is numbered per (identity, metric, dim): two biplane 10000015 reports (disjoint dims, both occurrence 1) counted as one event | **Accepted** | An event = its **source row**: every fact of one counted event names the same source row and different events different rows (`count.js`). `n` = distinct (system, source capture, source id). For that to hold on stored rows, CV-2's diff now treats a changed source as an update (a later view can move an occurrence's source row; before, the stored row kept the old one). `verify_derive` B adds `shared_sources` (a source row behind two events) = 0 |
+| P2-2 | Inventory `current` by last day: a same-day software upgrade left the old version current | **Accepted** | `sw_version`: the value(s) of the latest observation time; hardware fields keep the day rule (biplane serials) |
+| P2-3 | Coverage marked a fully covered day `full` before it ended (Q41) | **Accepted**, without an as-of input or time zone | `full` also needs the device to have logged past the day (a span of the system reaching a later device time); else `partial`. Each system's last day is therefore always `partial` |
+
+Tests: 69 (4 new: one report = 1 event, two units = 2, a copy changes nothing; a moved source is an update and
+no two events share one; the same-day upgrade; a full day before / after the device logs past it); each fails
+with its fix removed. Rehearsal (`~/philips_cv_evidence/cv12/cv3/rehearse4.sh` → `rehearse4.log`, local PG14,
+masked): a new export with a non-nested view of a stored second moves the stored occurrence's source
+(`~1` update), 3 events = 3 sources, 0 shared sources in all facts; CV-2 verify PASS; derive, verify-derive
+(A–D, `shared_sources` 0) and the rolled-back rehearsal PASS; 10000015: 22 events for 418 facts (19 each);
+every system's last day `partial`.
 

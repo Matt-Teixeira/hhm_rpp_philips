@@ -12,7 +12,10 @@
 //          n = facts; value_* only where value_num is set (temperature, tube counters); value_last = the
 //          latest fact by host_local, then occurrence, then event_hash (Q44: content, no ids).
 //   codes: rebuilt in full when owed: one row per code_key of the facts. n = counted events = distinct
-//          (system, host_local, event_hash, occurrence) (one event can emit several facts); systems;
+//          (system, source capture, source_id): every fact of one counted event names the same source row, and
+//          different events different rows (count.js; the extract keeps stored sources = rebuilt ones). Not
+//          the occurrence: it is numbered per (identity, metric, dim), so two biplane reports share it
+//          (CV-3 review P2-1); systems;
 //          first / last seen (device time); error_type = the most common (ties: the smaller, as COLLATE
 //          "C"); category from code_categories.js (Q43; os:<source> keys: the source, group "os"; a code
 //          not in the map: "other"); viewer_group = rules.js GROUP[category]; label = rules.js label():
@@ -88,7 +91,7 @@ const DAILY_DAYS = [
 ];
 
 const CODES_ROWS_SQL = `
-  WITH e AS (SELECT DISTINCT code_key, system_id, host_local, event_hash, occurrence, error_type FROM insight.philips_cv_facts)
+  WITH e AS (SELECT DISTINCT code_key, system_id, source_capture_datetime, source_id, host_local, error_type FROM insight.philips_cv_facts)
   SELECT code_key, system_id, coalesce(error_type, '') AS error_type, count(*)::int AS n,
          to_char(min(host_local), 'YYYY-MM-DD"T"HH24:MI:SS') AS first_seen, to_char(max(host_local), 'YYYY-MM-DD"T"HH24:MI:SS') AS last_seen
   FROM e GROUP BY 1, 2, 3`;
