@@ -84,7 +84,8 @@ const DAY_ROWS_SQL = `
       AND x.host_date = ANY($5::date[]) AND x.host_time IS NOT NULL AND x.lod IS NOT TRUE) e`;
 const ATTACHED_SQL = `
   SELECT pg_get_expr(c.relpartbound, c.oid) AS b FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
-  WHERE i.inhparent = 'log.philips_cv_eventlog'::regclass`;
+  WHERE i.inhparent = 'log.philips_cv_eventlog'::regclass AND NOT i.inhdetachpending
+  ORDER BY 1`;
 const META_SQL = `
   WITH m AS (
     SELECT m.id::text AS id, m.system_id, ${G("m.host_datetime")} AS g, m.value,
@@ -109,6 +110,7 @@ function attached_ranges(bounds) {
   });
 }
 const is_attached = (ranges, g) => { const x = Date.parse(g); return ranges.some((r) => x >= r.from && x < r.to); };
+const read_bounds = async (conn) => (await conn.any(ATTACHED_SQL)).map((r) => r.b);
 
 // listed: [{ system_id, g, min_id, max_id }] (ids above the watermark); totals: Map key -> { n, max_id }
 // (whole group); exports: Map key -> { rows_read, max_id }. -> { batches: [{ groups, watermark }], unchanged }
@@ -254,7 +256,12 @@ function mem_store() {
 
 // ---------------------------------------------------------------- one batch
 // groups: [{ system_id, g }]; conn: a connection or transaction for the source reads; store: db or mem.
-async function process_batch(conn, store, groups, { ranges, stats, log = () => {} }) {
+// The attached months are read inside the batch and again after its last source read: a detach that lands
+// in between fails the batch (it rolls back; the next run sees the month gone and freezes its days).
+// odd-jobs' plain DETACH can't commit after that while the batch holds its read lock on the parent.
+async function process_batch(conn, store, groups, { stats, log = () => {} }) {
+  const bounds = await read_bounds(conn);
+  const ranges = attached_ranges(bounds);
   const touched = new Map(); // system -> Set day
   const rows_by_group = new Map();
   const gps = [];
@@ -277,9 +284,11 @@ async function process_batch(conn, store, groups, { ranges, stats, log = () => {
     const days = [...set].sort();
     const spans = await store.spans(system_id, days[0], days[days.length - 1]);
     const cover = (d) => spans.filter((s) => s.lo < `${next_day(d)}T00:00:00` && s.hi >= `${d}T00:00:00`);
+    const have = await store.existing(system_id, days);
     const live = [];
     for (const d of days) {
-      if (cover(d).some((s) => !is_attached(ranges, s.g))) {
+      // frozen once means frozen for good, even if the month comes back (Codex CV-2 P2-1)
+      if (have.days.get(d)?.frozen || cover(d).some((s) => !is_attached(ranges, s.g))) {
         await store.frozen_touch(system_id, d);
         stats.frozen_touches++;
         for (const { grp, gp } of gps) if (grp.system_id === system_id && gp.rows_by_day.has(d)) gp.skipped.frozen_day += gp.rows_by_day.get(d);
@@ -292,7 +301,6 @@ async function process_batch(conn, store, groups, { ranges, stats, log = () => {
     const rows = raw.map(prepare);
     const by_day = new Map(live.map((d) => [d, []]));
     for (const r of rows) by_day.get(day_of(r.t)).push(r);
-    const have = await store.existing(system_id, live);
     const have_by_day = new Map();
     for (const f of have.facts) { const d = day_of(f.host_local); if (!have_by_day.has(d)) have_by_day.set(d, []); have_by_day.get(d).push(f); }
     for (const d of live) {
@@ -304,8 +312,11 @@ async function process_batch(conn, store, groups, { ranges, stats, log = () => {
       await store.write_day(df, built);
       stats.days_rebuilt++; stats.facts_inserted += df.insert.length; stats.facts_updated += df.update.length;
       stats.facts_deleted += df.delete.length; stats.facts_kept += df.keep;
-      for (const k of ["n_exact", "n_resolved", "n_added", "n_split", "n_edge"]) stats.seconds[k] += built.day[k];
+      for (const k of ["n_exact", "n_resolved", "n_added", "n_split", "n_edge"]) stats.seconds_rebuilt[k] += built.day[k];
     }
+  }
+  if (JSON.stringify(await read_bounds(conn)) !== JSON.stringify(bounds)) {
+    throw new Error("attached partitions changed during the batch; it is rolled back, rerun to freeze the detached days");
   }
   for (const { grp, gp } of gps) {
     await store.set_skipped(grp.system_id, grp.g, gp.skipped);
@@ -317,7 +328,7 @@ async function process_batch(conn, store, groups, { ranges, stats, log = () => {
 function new_stats(mode) {
   return { mode, groups: 0, reread: 0, rows: 0, stretches: 0, spans: 0, max_span_days: 0, batches: 0, days_rebuilt: 0, rows_read_for_days: 0,
     facts_inserted: 0, facts_updated: 0, facts_deleted: 0, facts_kept: 0, frozen_touches: 0, skipped: new_skipped(),
-    seconds: { n_exact: 0, n_resolved: 0, n_added: 0, n_split: 0, n_edge: 0 } };
+    seconds_rebuilt: { n_exact: 0, n_resolved: 0, n_added: 0, n_split: 0, n_edge: 0 } };
 }
 
 // ---------------------------------------------------------------- preflight, catalog, job
@@ -419,7 +430,6 @@ async function run_apply(db, { run_id, system = null, max_batches = null, log = 
   const started_at = new Date();
   return with_locks(db, async (conn) => {
     const pre = await preflight(conn, { mode: "apply" });
-    const ranges = attached_ranges((await conn.any(ATTACHED_SQL)).map((r) => r.b));
     const job = await read_job(conn);
     const W = job ? Number(job.watermark_id) : 0;
     const stats = new_stats("apply");
@@ -441,7 +451,7 @@ async function run_apply(db, { run_id, system = null, max_batches = null, log = 
       for (const b of plan.batches) {
         const next = JSON.parse(JSON.stringify(stats));
         await conn.tx(async (t) => {
-          await process_batch(t, db_store(t), b.groups, { ranges, stats: next, log });
+          await process_batch(t, db_store(t), b.groups, { stats: next, log });
           next.batches++;
           await write_job(t, { watermark_id: b.watermark, run_id, started_at, status: "ok", stats: next });
         });
@@ -483,13 +493,12 @@ async function reconcile_plan(c, { system = null } = {}) {
 // READ-ONLY: extract the groups captured in [from, to) as if nothing were extracted, in memory.
 // -> per (system, metric, dim) cells, statuses, costs.
 async function run_dry(c, { from, to, system = null, log = () => {} }) {
-  const ranges = attached_ranges((await c.any(ATTACHED_SQL)).map((r) => r.b));
   const listed = await c.any(LIST_RANGE_SQL, [from, to, system]);
   const totals = await totals_of(c, listed);
   const plan = plan_batches(listed, totals, new Map(), 0);
   const store = mem_store();
   const stats = new_stats("dry-run");
-  for (const b of plan.batches) { await process_batch(c, store, b.groups, { ranges, stats, log }); stats.batches++; }
+  for (const b of plan.batches) { await process_batch(c, store, b.groups, { stats, log }); stats.batches++; }
   const cells = new Map();
   let worst = null;
   for (const { cells: cs, day } of store.days.values()) {
@@ -502,7 +511,10 @@ async function run_dry(c, { from, to, system = null, log = () => {} }) {
   const meta = await run_meta(c, systems, { write: false });
   for (const f of meta.facts) { const key = `${f.system_id}|${f.metric_key}|${f.dim}`; cells.set(key, (cells.get(key) || 0) + 1); }
   stats.meta = { rows: meta.rows, facts: meta.facts.length, skipped: meta.skipped };
-  return { plan: { groups: listed.length, batches: plan.batches.length }, stats, cells, worst_day: worst, days: store.days.size, day_rows: [...store.days.values()].map((x) => x.day) };
+  const day_rows = [...store.days.values()].map((x) => x.day);
+  // accuracy from the final day results (stats.seconds_rebuilt counts every rebuild: work, not accuracy; Codex CV-2 P2-3)
+  const seconds = Object.fromEntries(["n_exact", "n_resolved", "n_added", "n_split", "n_edge"].map((k) => [k, day_rows.reduce((a, d) => a + d[k], 0)]));
+  return { plan: { groups: listed.length, batches: plan.batches.length }, stats, cells, seconds, worst_day: worst, days: store.days.size, day_rows };
 }
 
 module.exports = {

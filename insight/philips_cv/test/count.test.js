@@ -181,6 +181,25 @@ test("an edge view holding more than every whole view: the larger count, status 
   assert.deepStrictEqual(status_at(r.facts, "10:00:03"), ["split"]);
 });
 
+test("Codex CV-2 P2-2: whole {X,Y}, whole {X,Z}, edge {X,W}: split, the max of every view (X once), any packaging", () => {
+  const v1 = [row("10:00:05", "A"), row("10:00:03", "X"), row("10:00:03", "Y"), row("10:00:01", "B")];
+  const v2 = [row("10:00:06", "C"), row("10:00:03", "X"), row("10:00:03", "Z"), row("10:00:00", "D")];
+  const ve = [row("10:00:03", "X"), row("10:00:03", "W"), row("10:00:02", "E")];
+  for (const groups of [
+    [group("S", G1, v1), group("S", G2, v2), group("S", G3, ve)],
+    [group("S", G1, [...v1, ...v2]), group("S", G2, ve)],
+    [group("S", G1, ve), group("S", G2, [...v2, ...v1])],
+  ]) {
+    const r = both_orders(groups);
+    for (const [sym, n] of [["X", 1], ["Y", 1], ["Z", 1], ["W", 1]]) assert.strictEqual(count(r.facts, sym), n, sym);
+    assert.deepStrictEqual(status_at(r.facts, "10:00:03"), ["split"]);
+  }
+  const v = (g, whole, pairs) => ({ g, whole, content: new Map(pairs) });
+  const c = count_second([v("a", true, [["X", 2], ["Y", 1]]), v("b", true, [["X", 1], ["Z", 1]]), v("c", false, [["X", 1], ["W", 1]])]);
+  assert.strictEqual(c.status, "split");
+  assert.deepStrictEqual([...c.counts].sort(), [["W", 1], ["X", 2], ["Y", 1], ["Z", 1]]);
+});
+
 test("occurrences run on across reports: one identity, two reports, dims numbered 1 and 2", () => {
   const a = { ...full(10), ArcingCounter: 5 }, b = { ...full(10), ArcingCounter: 7 };
   const r = run([group("S", G1, [row("10:00:10", "P"), row("10:00:00", { ...XSEG, memo: memo("U1", a) }), row("10:00:00", { ...XSEG, memo: memo("U1", b) }), row("09:59:50", "Q")])]);

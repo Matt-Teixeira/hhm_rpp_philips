@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed, no findings (`dfd5dea`, §8.2). **CV-2 built, tested, rehearsed and committed; A1–A8 AGREED (§8.11)**. Now: the Codex review (`REVIEW-CV2-HANDOFF.md` → `REVIEW-CV2-CODEX.md`). After the gate: you apply 010 and the grants, then CV-2's dry run on prod (§8.7 step 5).
+**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed, no findings (`dfd5dea`, §8.2). **CV-2 built, tested, rehearsed and committed; A1–A8 AGREED (§8.11)**. Codex review: three P2, all fixed and re-rehearsed, review closed (§8.12). After the gate: you apply 010 and the grants, then CV-2's dry run on prod (§8.7 step 5).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -909,7 +909,8 @@ P2-2, P2-3, P2-4):
   holds at `s`, possibly empty. **Every view is treated the same way, whatever group it came from**,
   so the count doesn't depend on how files were packaged into captures;
 - **count** per identity at `s` = the larger of (the sum over the distinct **maximal** whole contents,
-  maximal = not strictly contained in another whole content) and (the largest edge content).
+  maximal = not strictly contained in another whole content) and (the largest edge content); at a
+  **`split`** second, the largest content of any view, whole or edge (Q36 "split ⇒ the max"; §8.12 P2-2).
   Nested whole views are one snapshot seen more or less completely (copies, a copy with delayed
   rows, an old-parser loss): the largest is taken. Whole views that are **not nested** (`{X,Y}` vs
   `{X,Z}`) are two real periods: they add. The count is a function of the **set** of views, so
@@ -1220,3 +1221,23 @@ on prod measures what the first attached month misses.
 Observed in the rehearsal, by design (for the review): one outlier time at the head of an export widens its
 stretch's span, and the seconds it newly covers become `resolved` (counts stay right; Q36's statuses do
 what they say).
+
+### 8.12 Codex review CV-2 (2026-12-01, `REVIEW-CV2-CODEX.md`): three P2, fixed, closed
+
+One round, on `b840920`. No P1, no P3. All three accepted and fixed; the review closes on the fixes (no
+confirmation round).
+
+| # | Finding | Answer | Fix |
+|---|---|---|---|
+| P2-1 | (a) `run_apply` read the attached months once per run: a detach between batches let a later batch rebuild a day from a source that no longer showed the month, deleting facts. (b) The stored `frozen` flag was never read: a re-attached month let a frozen day be rebuilt | **Accepted** | `process_batch` reads the bounds inside each batch transaction (detach-pending partitions excluded) and again after its last source read; if they differ, the batch fails and rolls back, and the next run freezes the day. odd-jobs runs a plain `DETACH`, which waits for the batch's read lock (checked on PG14: it timed out behind an open read). A day with `frozen` set is never rebuilt, whatever is attached now |
+| P2-2 | Whole `{X,Y}`, whole `{X,Z}`, edge `{X,W}`: status `split` (a lower bound) but X summed to 2; JS and SQL shared the reading | **Accepted**: Q36's "split ⇒ the max" | At a `split` second, each element counts the largest content of any view (X=1). Same rule in `verify.js` (status CTEs moved ahead of the counts). §8.4 body updated |
+| P2-3 | Dry-run accuracy summed every rebuild of a day, not the final days (the rehearsal: 24 rebuilds of 18 days) | **Accepted** | Accuracy from the final day rows; the per-rebuild sum is kept as the work counter `stats.seconds_rebuilt` |
+
+Tests: 55 (4 new: mid-batch detach, re-attached frozen day, the mixed split, dry-run accuracy across batch
+boundaries); each fails with its fix removed. Rehearsal (`~/philips_cv_evidence/cv12/cv2/02_dry_run.json`,
+`rehearse2.sh` → `rehearse2.log`, local PG14, masked): dry run = independent SQL, 557 fact cells, 28 status
+cells, 0 differences; accuracy over 18 final days (23,930 seconds, 3.37 % not exact) where the old sum gave
+24,317 rebuilt seconds; a new group goes through one batch with the bounds read twice, verify PASS;
+October re-attached, a fuller view of the frozen day 2026-10-30 leaves it untouched (touches 2); a further
+`--apply` adds nothing.
+

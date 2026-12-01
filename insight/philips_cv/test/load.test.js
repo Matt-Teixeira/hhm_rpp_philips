@@ -4,13 +4,15 @@
 // batches; the watermark frontier (round 1 P2-4). Synthetic rows only.
 const test = require("node:test");
 const assert = require("node:assert");
-const { row, group, count, key_set, fake_store, batch, code_of } = require("./helpers");
-const { plan_batches, attached_ranges, is_attached, gkey } = require("../load");
+const { row, group, count, key_set, fake_store, fake_conn, batch, code_of } = require("./helpers");
+const { plan_batches, attached_ranges, is_attached, gkey, process_batch, new_stats, DAY_ROWS_SQL } = require("../load");
 const { diff } = require("../extract");
 
 const G1 = "2026-11-03T12:00:00.000000Z";
 const G2 = "2026-11-04T12:00:00.000000Z";
 const G3 = "2026-11-05T12:00:00.000000Z";
+const JUNE_ON = "FOR VALUES FROM ('2026-06-01 00:00:00+00') TO ('2027-01-01 00:00:00+00')";
+const JULY_ON = "FOR VALUES FROM ('2026-07-01 00:00:00+00') TO ('2027-01-01 00:00:00+00')";
 const facts = (store) => [...store.st.facts.values()];
 const by_key = (store) => new Map(facts(store).map((f) => [`${f.host_local}|${f.event_hash}|${f.occurrence}|${f.metric_key}|${f.dim}`, f]));
 
@@ -82,19 +84,55 @@ test("frozen day: a touch never rebuilds it; the touch is counted on the day and
   const old = group("S", "2026-06-20T12:00:00.000000Z", [row("10:00:05", "A"), row("10:00:03", "X"), row("10:00:01", "B")]);
   const neu = group("S", G1, [row("10:00:06", "A"), row("10:00:03", "X"), row("10:00:03", "X"), row("10:00:00", "B")]);
   const store = fake_store();
-  const july_on = attached_ranges(["FOR VALUES FROM ('2026-07-01 00:00:00+00') TO ('2027-01-01 00:00:00+00')"]);
-  const june_on = attached_ranges(["FOR VALUES FROM ('2026-06-01 00:00:00+00') TO ('2027-01-01 00:00:00+00')"]);
-  assert.ok(!is_attached(july_on, old.g) && is_attached(june_on, old.g));
-  await batch(store, [old], [old], { ranges: june_on });
+  assert.ok(!is_attached(attached_ranges([JULY_ON]), old.g) && is_attached(attached_ranges([JUNE_ON]), old.g));
+  await batch(store, [old], [old], { bounds: [JUNE_ON] });
   const before = by_key(store);
   assert.strictEqual(count(facts(store), "X"), 1);
   // June detached; a new export touches the same day
-  const s = await batch(store, [old, neu], [neu], { ranges: july_on });
+  const s = await batch(store, [old, neu], [neu], { bounds: [JULY_ON] });
   assert.deepStrictEqual(by_key(store), before, "frozen day unchanged");
   assert.strictEqual(s.frozen_touches, 1);
   const d = store.st.days.get("S|2026-11-03");
   assert.deepStrictEqual([d.frozen, d.frozen_touches], [true, 1]);
   assert.strictEqual(store.st.exports.get(gkey("S", G1)).skipped.frozen_day, 4);
+});
+
+test("Codex CV-2 P2-1: a detach landing during a batch fails it; the next batch freezes the day, nothing deleted", async () => {
+  const old = group("S", "2026-06-20T12:00:00.000000Z", [row("10:00:05", "A"), row("10:00:03", "X"), row("10:00:01", "B")]);
+  const neu = group("S", G1, [row("10:00:06", "C"), row("10:00:03", "X"), row("10:00:00", "E")]);
+  const store = fake_store();
+  await batch(store, [old], [old], { bounds: [JUNE_ON] });
+  const before = by_key(store);
+  // bounds read at the batch's start still hold June; June is detached before its day rows are read
+  // (the source no longer returns June's rows), so the read after the rows differs: the batch fails
+  const detach_mid = (n, sqls) => (sqls.includes(DAY_ROWS_SQL) ? [JULY_ON] : [JUNE_ON]);
+  const tx = fake_store();               // a copy of the store for the failing batch (its writes roll back)
+  await batch(tx, [old], [old], { bounds: [JUNE_ON] });
+  await assert.rejects(process_batch(fake_conn([neu], { bounds: detach_mid }), tx, [{ system_id: "S", g: neu.g }], { stats: new_stats("t") }),
+    /attached partitions changed/);
+  // the next run: June gone; the day freezes, A and B stay
+  const s = await batch(store, [neu], [neu], { bounds: [JULY_ON] });
+  assert.deepStrictEqual(by_key(store), before);
+  assert.strictEqual(s.frozen_touches, 1);
+  assert.strictEqual(count(facts(store), "A"), 1);
+  assert.strictEqual(count(facts(store), "B"), 1);
+});
+
+test("Codex CV-2 P2-1: a frozen day stays frozen when its month is attached again", async () => {
+  const old = group("S", "2026-06-20T12:00:00.000000Z", [row("10:00:05", "A"), row("10:00:03", "X"), row("10:00:01", "B")]);
+  const t1 = group("S", G1, [row("10:00:09", "C"), row("10:00:08", "E")]);
+  const t2 = group("S", G2, [row("10:00:06", "A"), row("10:00:03", "X"), row("10:00:03", "X"), row("10:00:00", "B")]);
+  const store = fake_store();
+  await batch(store, [old], [old], { bounds: [JUNE_ON] });
+  const before = by_key(store);
+  await batch(store, [old, t1], [t1], { bounds: [JULY_ON] });          // detached: frozen
+  const s = await batch(store, [old, t1, t2], [t2], { bounds: [JUNE_ON] }); // attached again, a fuller view
+  assert.deepStrictEqual(by_key(store), before, "never rebuilt");
+  assert.strictEqual(count(facts(store), "X"), 1);
+  assert.strictEqual(s.days_rebuilt, 0);
+  assert.strictEqual(s.frozen_touches, 1);
+  const d = store.st.days.get("S|2026-11-03");
+  assert.deepStrictEqual([d.frozen, d.frozen_touches], [true, 2]);
 });
 
 test("a re-read group replaces its spans and rebuilds the days its old spans covered", async () => {
@@ -123,6 +161,27 @@ test("19 tube-counter dims and 2 inventory dims are all stored, and a second pas
   assert.strictEqual(facts(store).filter((f) => f.metric_key === "pcv.inventory").length, 2);
   const s = await batch(store, [g], [g]);
   assert.strictEqual(s.facts_inserted, 0);
+});
+
+test("Codex CV-2 P2-3: dry-run accuracy = the final day results, whatever the batch boundaries", async () => {
+  const { run_dry, LIST_RANGE_SQL, TOTALS_SQL, META_SQL } = require("../load");
+  const g1 = group("S", G1, [row("10:00:03", "X")]);
+  const g2 = group("S", G2, [row("10:00:05", "A"), row("10:00:03", "X"), row("10:00:01", "B")]);
+  const dry = async (n1) => {
+    const src = fake_conn([g1, g2]);
+    const c = { async any(sql, p) {
+      if (sql === LIST_RANGE_SQL) return [g1, g2].map((x) => ({ system_id: "S", g: x.g, min_id: String(x.rows[0].id), max_id: String(x.rows[x.rows.length - 1].id) }));
+      if (sql === TOTALS_SQL) return [g1, g2].map((x) => ({ system_id: "S", g: x.g, n: x === g1 ? n1 : x.rows.length, max_id: String(x.rows[x.rows.length - 1].id) }));
+      if (sql === META_SQL) return [];
+      return src.any(sql, p);
+    } };
+    return run_dry(c, { from: "2026-11-01", to: "2026-12-01" });
+  };
+  const one = await dry(1);       // one batch
+  const two = await dry(50000);   // G1 alone (as if it held 50,000 lod rows): two batches, the day rebuilt twice
+  assert.deepStrictEqual([one.plan.batches, two.plan.batches], [1, 2]);
+  for (const r of [one, two]) assert.deepStrictEqual(r.seconds, { n_exact: 1, n_resolved: 0, n_added: 0, n_split: 0, n_edge: 2 });
+  assert.strictEqual(two.stats.seconds_rebuilt.n_edge, 3, "work counter: every rebuild");
 });
 
 test("diff: insert new, delete gone, update changed in place, keep equal", () => {

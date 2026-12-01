@@ -8,8 +8,9 @@
 // A view of second s = one stretch, from any group, with lo <= s <= hi: whole if lo < s < hi, edge if s is
 //   its lo or hi. Its content = the multiset of elements it holds at s (element = identity + memo report).
 // count per element = max(sum over the distinct MAXIMAL whole contents, largest edge content); maximal =
-//   not strictly contained in another whole content. A function of the SET of views: arrival order and
-//   capture packaging don't matter.
+//   not strictly contained in another whole content; but at a split second, the largest content of any
+//   view (Q36 "split => the max"). A function of the SET of views: arrival order and capture packaging
+//   don't matter.
 // status of s: edge (no whole view) | exact (one view, or all whole views equal) | split (an edge view
 //   shares its group with another view of s, or holds what no whole view holds) | added (2+ maximal whole
 //   contents) | resolved (whole contents nested, not all equal). split / edge: a lower bound; added: a sum.
@@ -61,7 +62,8 @@ function count_second(views) {
     for (const c of maximal) sum += c.get(k) || 0;
     let e = 0;
     for (const v of edge) e = Math.max(e, v.content.get(k) || 0);
-    const n = Math.max(sum, e);
+    // split (Q36): the max over every view, whole or edge; a lower bound (Codex CV-2 P2-2)
+    const n = status === "split" ? Math.max(e, ...whole.map((v) => v.content.get(k) || 0)) : Math.max(sum, e);
     if (n > 0) counts.set(k, n);
   }
   return { status, counts };

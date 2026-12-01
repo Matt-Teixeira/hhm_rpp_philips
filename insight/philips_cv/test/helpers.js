@@ -2,7 +2,7 @@
 // Synthetic Philips CV source rows for the tests (no device data). Symbols stand for events; each symbol is
 // an Error row with its own synthetic code, so pcv.error facts with dim = that code count its occurrences.
 const { group_pass, prepare, build_day, diff, span_days, day_of, next_day } = require("../extract");
-const { process_batch, new_stats, LIGHT_SQL, DAY_ROWS_SQL, attached_ranges, gkey } = require("../load");
+const { process_batch, new_stats, LIGHT_SQL, DAY_ROWS_SQL, ATTACHED_SQL, gkey } = require("../load");
 const { MEMO_CODES } = require("../rules");
 
 const DAY = "2026-11-03";
@@ -59,11 +59,16 @@ function shuffle(a, seed = 1) {
 }
 
 // ---------------------------------------------------------------- the DB path, in memory
-// A fake source (log.philips_cv_eventlog) answering the two queries process_batch runs.
-function fake_conn(source_groups) {
+// A fake source (log.philips_cv_eventlog) answering the queries process_batch runs. bounds: the attached
+// partitions' bounds, or a function (n = how many times they were read before, sqls = queries so far) -> bounds.
+function fake_conn(source_groups, { bounds = ["DEFAULT"] } = {}) {
   const all = source_groups.flatMap((gr) => gr.rows);
+  const sqls = [];
+  let reads = 0;
   return {
     async any(sql, p) {
+      sqls.push(sql);
+      if (sql === ATTACHED_SQL) return (typeof bounds === "function" ? bounds(reads++, sqls) : bounds).map((b) => ({ b }));
       if (sql === LIGHT_SQL) return all.filter((r) => r.system_id === p[0] && r.g === p[1]).map((r) => ({ id: String(r.id), lod: r.lod, t: r.t }));
       if (sql === DAY_ROWS_SQL) {
         const [sys, gs, los, his, days] = p;
@@ -118,12 +123,10 @@ function fake_store() {
   };
 }
 
-const ALL_ATTACHED = attached_ranges(["DEFAULT"]);
-
-async function batch(store, source_groups, groups, { ranges = ALL_ATTACHED } = {}) {
+async function batch(store, source_groups, groups, { bounds = ["DEFAULT"] } = {}) {
   const stats = new_stats("test");
-  await process_batch(fake_conn(source_groups), store, groups.map((g) => ({ system_id: g.system_id, g: g.g })), { ranges, stats });
+  await process_batch(fake_conn(source_groups, { bounds }), store, groups.map((g) => ({ system_id: g.system_id, g: g.g })), { stats });
   return stats;
 }
 
-module.exports = { DAY, row, group, run, count, status_at, key_set, shuffle, code_of, fake_conn, fake_store, batch, memo_of, ALL_ATTACHED };
+module.exports = { DAY, row, group, run, count, status_at, key_set, shuffle, code_of, fake_conn, fake_store, batch, memo_of };

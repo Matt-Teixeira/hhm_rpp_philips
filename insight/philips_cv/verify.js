@@ -159,16 +159,6 @@ mv AS (SELECT v.system_id, v.t, v.g, v.st, v.whole, coalesce(arr.a, '{}'::text[]
 dw AS (SELECT DISTINCT system_id, t, a FROM mv WHERE whole),
 mx AS (SELECT d.system_id, d.t, d.a FROM dw d
        WHERE NOT EXISTS (SELECT 1 FROM dw o WHERE o.system_id = d.system_id AND o.t = d.t AND o.a @> d.a AND NOT d.a @> o.a)),
-sm AS (SELECT mx.system_id, mx.t, regexp_replace(x, ':[0-9]+$', '') AS e, count(*) AS s FROM mx CROSS JOIN unnest(mx.a) AS x GROUP BY 1, 2, 3),
-em AS (SELECT m.system_id, m.t, m.e, max(m.n) AS n FROM m JOIN mv ON mv.system_id = m.system_id AND mv.t = m.t AND mv.g = m.g AND mv.st = m.st AND NOT mv.whole GROUP BY 1, 2, 3),
-c2 AS (SELECT u.system_id, u.t, u.e, split_part(u.e, '#', 1) AS h, split_part(u.e, '#', 2)::int AS idx, greatest(coalesce(sm.s, 0), coalesce(em.n, 0)) AS cnt
-       FROM (SELECT DISTINCT m.system_id, m.t, m.e FROM m JOIN nv USING (system_id, t) WHERE nv.n_views > 1) u
-       LEFT JOIN sm USING (system_id, t, e) LEFT JOIN em USING (system_id, t, e)),
-cnt AS (SELECT system_id, t, h, idx, cnt FROM c1 UNION ALL SELECT system_id, t, h, idx, cnt FROM c2),
-facts AS (
-  SELECT c.system_id, o.metric, o.dim, sum(c.cnt) AS n FROM cnt c JOIN own o USING (system_id, t, h) GROUP BY 1, 2, 3
-  UNION ALL
-  SELECT c.system_id, f.metric, f.dim, sum(c.cnt) FROM cnt c JOIN rep_facts f USING (system_id, t, h, idx) GROUP BY 1, 2, 3),
 -- statuses (as sql/65)
 px AS (SELECT x.system_id, x.t, x.g, x.st, x.whole, x.a,
               bool_or(y.whole AND y.a @> x.a) AS sub_of_whole, bool_or(y.g = x.g) AS same_group_other
@@ -181,7 +171,21 @@ st AS (SELECT nv.system_id, nv.t,
               CASE WHEN NOT nv.any_whole THEN 'edge' WHEN nv.n_views = 1 THEN 'exact'
                    WHEN ms.split_same OR ms.edge_extra THEN 'split' WHEN coalesce(nmx.n_max, 0) > 1 THEN 'added'
                    WHEN coalesce(ndw.n_dist, 0) > 1 THEN 'resolved' ELSE 'exact' END AS status
-       FROM nv LEFT JOIN ms USING (system_id, t) LEFT JOIN nmx USING (system_id, t) LEFT JOIN ndw USING (system_id, t))
+       FROM nv LEFT JOIN ms USING (system_id, t) LEFT JOIN nmx USING (system_id, t) LEFT JOIN ndw USING (system_id, t)),
+sm AS (SELECT mx.system_id, mx.t, regexp_replace(x, ':[0-9]+$', '') AS e, count(*) AS s FROM mx CROSS JOIN unnest(mx.a) AS x GROUP BY 1, 2, 3),
+em AS (SELECT m.system_id, m.t, m.e, max(m.n) AS n FROM m JOIN mv ON mv.system_id = m.system_id AND mv.t = m.t AND mv.g = m.g AND mv.st = m.st AND NOT mv.whole GROUP BY 1, 2, 3),
+am AS (SELECT system_id, t, e, max(n) AS n FROM m GROUP BY 1, 2, 3),
+-- a split second counts the largest content of any view (Q36); else max(sum of maximal wholes, largest edge)
+c2 AS (SELECT u.system_id, u.t, u.e, split_part(u.e, '#', 1) AS h, split_part(u.e, '#', 2)::int AS idx,
+              CASE WHEN st.status = 'split' THEN am.n ELSE greatest(coalesce(sm.s, 0), coalesce(em.n, 0)) END AS cnt
+       FROM (SELECT DISTINCT m.system_id, m.t, m.e FROM m JOIN nv USING (system_id, t) WHERE nv.n_views > 1) u
+       JOIN st USING (system_id, t) JOIN am USING (system_id, t, e)
+       LEFT JOIN sm USING (system_id, t, e) LEFT JOIN em USING (system_id, t, e)),
+cnt AS (SELECT system_id, t, h, idx, cnt FROM c1 UNION ALL SELECT system_id, t, h, idx, cnt FROM c2),
+facts AS (
+  SELECT c.system_id, o.metric, o.dim, sum(c.cnt) AS n FROM cnt c JOIN own o USING (system_id, t, h) GROUP BY 1, 2, 3
+  UNION ALL
+  SELECT c.system_id, f.metric, f.dim, sum(c.cnt) FROM cnt c JOIN rep_facts f USING (system_id, t, h, idx) GROUP BY 1, 2, 3)
 SELECT 'fact' AS kind, system_id, metric AS a, dim AS b, sum(n)::bigint AS n FROM facts GROUP BY 1, 2, 3, 4
 UNION ALL
 SELECT 'status', system_id, t::date::text, status, count(*) FROM st GROUP BY 1, 2, 3, 4

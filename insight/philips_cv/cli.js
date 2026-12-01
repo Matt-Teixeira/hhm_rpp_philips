@@ -78,7 +78,7 @@ async function dry_run(db, { from, to, system = null, log = () => {} }) {
     for (const x of r.day_rows) for (const s of ["exact", "resolved", "added", "split", "edge"]) if (x[`n_${s}`]) status.set(`${x.system_id}|${x.local_day}|${s}`, x[`n_${s}`]);
     const facts = compare(r.cells, want.facts);
     const st = compare(status, want.status);
-    const sec = r.stats.seconds;
+    const sec = r.seconds;
     const all = sec.n_exact + sec.n_resolved + sec.n_added + sec.n_split + sec.n_edge;
     return {
       range: { from, to, system }, groups: r.plan.groups, batches: r.plan.batches, days: r.days, ms: { extract: t1 - t0, sql: Date.now() - t1 },
