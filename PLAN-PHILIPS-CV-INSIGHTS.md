@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next:** CV-1b (§7): parser built (`fb3d510`, `49d016b`; review closed §7.9). Collector `60e91aa` on prod since 2026-11-25 15:43 UTC, clean (§7.14; 236 of 236 runs to 2026-11-30). **Day 2 deployed 2026-11-30 14:03 UTC (`bda000d`); first insert verified (§7.15).** Now: 5 clean days, then the backfill (§7.11). CV-2a AGREED. CV-1/CV-2 design: §8 (Q25–Q31 AGREED), Codex review next (`REVIEW-CV12-DESIGN-HANDOFF.md`).
+**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean; the 12-01 00:18 run-log gap hit every app: a missing December partition, not counted). C1-Philips on prod (`70b541f`, §8.3). Migration 010 built, rehearsed and **reviewed: no findings** (`dfd5dea`, §8.2). Now: **build CV-2** (§8.4, §8.5); after the gate you apply 010, then CV-2 goes through its dry run on prod (§8.7).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -838,6 +838,18 @@ lock on protected objects; 25 of 25 behaviour checks as `insight_writer`; `down 
 rows, 0 relations. Noted: `insight_writer` has DML on `metric_catalog` since 003 (GE CV / MRI upsert
 their rows), so "one writer" for `pcv.*` rows is by code, not by grant.
 
+**Codex review 010 (2026-12-01, `REVIEW-010-PHILIPS-CV-CODEX.md` in this repo; commit `dfd5dea`): no P1,
+P2 or P3; 47 of 47 tests passed. Closed in one round.** Nothing in 010 blocks the prod apply once the
+gate is met (day 2's 5 clean days, the backfill, C1 on prod: all as §8.7). Two notes, not defects, carried
+into CV-2 (§8.4, §8.5):
+- **The gate attests the runner's own checkout**, not processes already running. Prod has one checkout
+  (`/home/prod/hhm_rpp_ge`, C1 since `70b541f`, 2026-11-30); apply from it.
+- **Text columns are not database allow-lists** (`code_key`, `dim`, `label`, `exports.skipped`). The
+  extract must enforce them: reviewed or generic labels (Q35), typed dims (allow-listed procedure names,
+  hashed serials), counts-only skip reports. CV-2's tests check each.
+- `down` deletes rows in the shared `insight.metric_catalog`, so it can wait on GE catalog writers; the
+  runner's 5 s lock timeout and single transaction make that a clean refusal, not a partial down.
+
 ### 8.3 C1-Philips (`hhm_rpp_ge`, before 010 is applied)
 
 - **The change:** GE CT's three verifiers select CT catalog rows **positively**, from the CT rule
@@ -1024,8 +1036,9 @@ That repo's prod `.env` has no `INSIGHT_*` lines (cutover README). You add `INSI
    applies to the prod steps only, except C1-Philips's pull.
 3. C1-Philips in `hhm_rpp_ge`: build, tests, review, commit (before 010); you pull on prod (allowed
    before the gate); I check.
-4. 010: build, tests, rehearsal, review, commit; you apply (`status`, `up`, `roundtrip`,
-   `up --apply`); I check read-only. Then the two grants (you).
+4. 010: build, tests, rehearsal, review, commit (**done: `dfd5dea`, review closed 2026-12-01, §8.2**);
+   you apply (`status`, `up`, `roundtrip`, `up --apply`) after the gate (~2026-12-05 14:03 UTC); I check
+   read-only. Then the two grants (you).
 5. CV-2: build, tests, rehearsal, review, commit; `--dry-run` on prod (read-only) = independent
    SQL, and the accuracy numbers (§8.5) for you to accept; `INSIGHT_*` lines added by you; `--apply` one system, then all.
 
