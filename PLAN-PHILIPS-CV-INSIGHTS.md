@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-01):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15); backfill done (§7.16); the 5 clean days run to ~2026-12-05 14:03 UTC (day 1 clean). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed, no findings (`dfd5dea`, §8.2). **CV-2 built, tested, rehearsed and committed; A1–A8 AGREED (§8.11)**. Codex review: three P2, all fixed and re-rehearsed, review closed (§8.12). **CV-3 (§9): built `a4d9376`; Codex review: three P2, fixed and re-rehearsed, closed (§9.6).** After the gate: you apply 010 and the grants, then CV-2's dry run on prod (§8.7 step 5).
+**Next (2026-12-02):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15), on track; the 5 clean days run to ~2026-12-05 14:03 UTC. Backfill done (§7.16). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed (`dfd5dea`, §8.2), pulled on prod, not applied; both grants done. CV-2 (§8.11–§8.12) and CV-3 (§9) built, reviewed, on DEV; extract guard `c2b90ed` (§7.15). **Dry runs on prod: all five attached months PASS and ACCEPTED; old/new parser check ACCEPTED (§8.7).** After the gate: you apply 010, promote and pull Philips, then the first `--apply`, verify per system, derive (`~/philips_cv_evidence/PROD-STEPS-010-CV2.md` steps 3, 5, 7–12).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -1045,6 +1045,28 @@ That repo's prod `.env` has no `INSIGHT_*` lines (cutover README). You add `INSI
    read-only. Then the two grants (you).
 5. CV-2: build, tests, rehearsal, review, commit; `--dry-run` on prod (read-only) = independent
    SQL, and the accuracy numbers (§8.5) for you to accept; `INSIGHT_*` lines added by you; `--apply` one system, then all.
+   **November dry run on prod (2026-12-02, 09d505e, run early from the local checkout as the read-only login;
+   `~/philips_cv_evidence/out/82b_*`): PASS, ACCEPTED by you.** 0 diffs in 4,531 fact cells (509,966 facts)
+   and 734 status cells; seconds exact 846,551 / resolved 381 / added 99 / split 120 / edge 53 = 0.077% not
+   exact (§8.10 measured 0.09%); worst day 1 of 2 seconds; 1.025 rows read per row; 0 frozen touches;
+   extract 2 min 44 s + SQL 6 min 15 s. The first attempt (`out/82_*`, 12-01) was killed at logout before
+   its SQL finished: Node resets SIGHUP, so `nohup` doesn't protect it; long runs start with `setsid -f`.
+   Jul–Oct (the other attached months, `sql/84`): one month per run, `scripts/dry85.sh` → `out/85_*`
+   (2026-12-02 14:25–15:10 UTC): **all four PASS, 0 diffs** (fact cells 6,798 / 5,841 / 4,683 / 4,258; status
+   cells 1,142 / 900 / 831 / 738); not exact 0.022% / 0.030% / 0.036% / 0.027%; rows read per row 1.027–1.049;
+   0 frozen touches; worst day each month a 1-second day; slowest month July: extract 6 min + SQL 9 min.
+   August: 2,477 rows before 2026-05-01 skipped by design (Q28) and one span of 93 days. **Jul–Oct ACCEPTED
+   by you 2026-12-02.**
+   **§8.5 "old and new parser", prod part (2026-12-02, read-only, `sql/87`–`89` → `out/87`–`89`):** old =
+   id < 136,925,670 (first day-2 group, 11-30 15:48); new = day-2 live + the 44 backfill folders. On every
+   system-day a new-parser export has rows, every pair of exports with rows in one device second compared on
+   the extract's identity: new-live/old 3,993 pair-seconds (16,964 rows): 3,983 equal, 5 nested, 5 not
+   nested; backfill/old 980: 959 / 13 / 8; baseline new/new 246: 241 / 2 / 3. The unmatched rows differ in
+   code, description, channel, module, source and line (different events in one second, an export-boundary
+   effect seen between two new-parser exports too), except **one uncoded backfill/old row that differs only
+   in `message`**: the only possible parser-made duplicate, ≤ 1 fact in 5 months. **ACCEPTED as met by you 2026-12-02.** Unit-test
+   part: the compatibility fixtures (§8.11). It does not explain November's 381 `resolved` seconds (only 18
+   nested old/new pair-seconds); those come from elsewhere (open, < 0.1%).
 
 ### 8.8 Questions (Q25–Q31) — AGREED 2026-11-30
 
