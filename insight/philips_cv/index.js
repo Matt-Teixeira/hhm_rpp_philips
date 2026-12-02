@@ -24,15 +24,18 @@ const dry_run = () => require("../../util/dry_run").isDryRun();
 // deps (tests only): { connect, stage, deadline_ms, wrapper }
 async function run_philips_cv_insight(run_log, addLogEvent, deps = {}) {
   if (!enabled()) return { skipped: "disabled" };
+  let log = addLogEvent; // until ./safe_error has loaded (its own require can't fail in a deployed checkout)
   try {
     if (dry_run()) return { skipped: "dry_run" };
+    // every event through the mask: connection errors carry the DB host / IP in their message (Codex CV-5 P2-1)
+    log = require("./safe_error").safe_logger(addLogEvent);
     const { run_insight_stage } = deps.wrapper || require("../stage_wrapper");
     return await run_insight_stage({ func: FUNC, app_name: APP_NAME, label: LABEL, load_stage: () => require("./stage") },
-      run_log, addLogEvent, deps);
+      run_log, log, deps);
   } catch (e) {
     // only a failed require gets here (the wrapper never rejects)
     try {
-      await addLogEvent("ERROR", run_log, FUNC, "CATCH", { step: "stage" }, e);
+      await log("ERROR", run_log, FUNC, "CATCH", { step: "stage" }, e);
     } catch (_) {
       // logging must never fail the PHILIPS_CV run
     }

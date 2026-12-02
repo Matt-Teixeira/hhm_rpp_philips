@@ -1524,8 +1524,8 @@ Q34 (AGREED) asked for a daily reconciliation, whatever the capture age. The mea
 "daily" the right frequency: affordable once a day, wasteful every 30 minutes. A late commit below the
 watermark needs two concurrent writers (§10.1), so it is rare, and it is caught within a day.
 
-- **Due** when the `philips_cv_reconcile` row has no `ok` run finished on today's UTC date. In practice this is
-  the 00:18 run. A run lost in that slot (as on 12-01, no log partition) just moves it to the next slot.
+- **Due** unless the row's **last** run (stage or manual) is `ok`, completed on today's UTC date and left nothing
+  (Codex CV-5 P2-2: a later failed or partial run makes it due again). In practice this is the 00:18 run. A run lost in that slot (as on 12-01, no log partition) just moves it to the next slot.
 - **Row:** `job_name = 'philips_cv_reconcile'`, `last_run_status` / `last_run_finished_at`, and stats
   `{ groups, differ, repaired, left }`. It is written only by the stage and by `cli.js reconcile --apply`.
   The manual tool marks the day done too when it leaves 0.
@@ -1576,6 +1576,9 @@ skip. ERROR: a failed step or the deadline. A primary-lock skip is INFO (the wra
 
 **PHI** (Q6, Q31, §8.6): every field above is a count, system id, watermark, metric key or closed-vocabulary dim.
 Error messages are the stage's own (no values) or PostgreSQL's message text, never `detail` / `query` (§10.1).
+**Corrected by Codex CV-5 P2-1:** connection errors put the DB host / IP in the *message*
+(`getaddrinfo ENOTFOUND <host>`, `connect ECONNREFUSED <ip>:<port>`), so every stage event, `stats.error`,
+rehearsal record and CLI failure goes through `safe_error.js` (§10.13).
 A test feeds the hook a failing stage whose PG-style error has synthetic patient, exam and series ids, a name,
 memo text, an IP and a serial in `detail`, `where`, `query` and the fact arrays. None of them may appear in the
 run log or in `job_state`. The existing ingest events hold `first_row` / `last_row` (unchanged, not ours to
@@ -1734,4 +1737,27 @@ identical. On: the stage runs after 3/3 systems, before `dbInsertLogEvents`; onl
 stage, a failed require, a throwing logger: the flush and exit still happen; no handle left, no unhandled rejection.
 `PHILIPS_CT`: identical in every case.
 
-**Next:** one Codex round (`REVIEW-CV5-HANDOFF.md`). The branch stays off `DEV` until your step-5 promotion (Q58).
+**Next:** one Codex round (`REVIEW-CV5-HANDOFF.md`): done, §10.13.
+
+### 10.13 Codex review CV-5 (2026-12-02, `REVIEW-CV5-CODEX.md`): three P2, fixed, closed
+
+One round, on `5c010d9`. No P1, no P3. The reviewer confirmed the wrapper checksum, the lock order and cleanup,
+pending recovery, the derive watermark, the extract split / frontier (one-system, override, no-candidate,
+interleaved) and the hook harness. All three findings accepted and fixed; the review closes on the fixes (no
+confirmation round). One test can't spawn a child in their sandbox (EPERM); it passes here and directly.
+
+| # | Finding | Answer | Fix |
+|---|---|---|---|
+| P2-1 | Connection errors carry the DB host / IP in their **message**, which the logger stores (`err.stack`); §10.7 assumed only `detail` / `query` could | **Accepted** ✱ (Q54 said "no logger adapter": this adds a small mask, not an allow-list; **change AGREED 2026-12-02**) | `insight/philips_cv/safe_error.js` (no dependency): masks the configured `PG_HOST` / `REDIS_IP`, IPv4 / IPv6 (+ port), the name after a DNS error code, certificate host / altname lists. The caller passes the wrapper a masking `addLogEvent` (err rebuilt from the masked message, code and frames; string notes masked); `stats.error` (extract, reconcile, derive), the rehearsal record and CLI failures use the masked message. The vendored wrapper stays byte-identical |
+| P2-2 | A failed (or partial) manual `reconcile --apply` after a same-day success left `done_on` = today: no retry until the next date | **Accepted** (a partial *successful* run had the same hole) | Due unless the last run is `ok` **and** `done_on` = today **and** `left` = 0 |
+| P2-3 | The rehearsal could PASS while its forced reconciliation left repairs (another system, not verified) | **Accepted**, the simpler fix | `checks.reconcile_left` reported and required to be 0 for PASS (`INCOMPLETE` line); the live stage keeps one repair batch |
+
+Tests: 99 (3 new: realistic DNS / socket / TLS errors through the real logger, job_state, records and CLI,
+plus the mask keeping codes, clock times and PG messages; same-day success → failed manual repair → the next stage
+run reconciles; two systems with one repair batch → rehearsal FAIL); each fix removed fails its test (6 of 6
+mutants killed). Local PG14 rehearsal (`rehearse5.log`) and hook harness (`hook_compare.log`) re-run: unchanged
+results (replay = incremental identical; late commits repaired; locks; rehearsal PASS; off / on differences as
+before; `PHILIPS_CT` identical).
+
+**Next:** commit the fixes on `cv5` (I ask); `cv5` reaches `DEV` only after your step-5 promotion (Q58); then the
+prod rehearsal / enablement runbook (§10.10 step 5), after the gate and steps 3, 5, 7–12.

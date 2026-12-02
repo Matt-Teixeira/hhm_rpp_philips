@@ -29,10 +29,11 @@ test("insight/stage_wrapper.js is hhm_rpp_ge's insight/stage_wrapper.js, byte-id
   if (fs.existsSync(ge)) assert.strictEqual(mine, sha(ge), "hhm_rpp_ge changed its stage_wrapper.js: re-vendor (reviewed) and update the checksum");
 });
 
-test("isolation: the wrapper loads only ./db and crypto; the caller loads only the wrapper, ./stage and util/dry_run", () => {
+test("isolation: the wrapper loads only ./db and crypto; the caller loads only the wrapper, ./stage, ./safe_error and util/dry_run", () => {
   const req = (f) => [...fs.readFileSync(f, "utf8").matchAll(/require\(\s*["'`]([^"'`]+)["'`]\s*\)/g)].map((m) => m[1]).sort();
   assert.deepStrictEqual(req(WRAPPER), ["./db", "crypto"]);
-  assert.deepStrictEqual(req(CV_INDEX), ["../../util/dry_run", "../stage_wrapper", "./stage"]);
+  assert.deepStrictEqual(req(CV_INDEX), ["../../util/dry_run", "../stage_wrapper", "./safe_error", "./stage"]);
+  assert.deepStrictEqual(req(path.join(__dirname, "..", "safe_error.js")), [], "safe_error has no dependency");
 });
 
 // ---------------------------------------------------------------- fakes
@@ -415,11 +416,11 @@ test("reconcile_step: done for the UTC date only when nothing is left; a partial
     apply_fn: async (c, o) => { opts = o; return { behind_groups: 1, systems: ["A"] }; } });
   assert.deepStrictEqual([r.done_on, r.repaired, r.left], ["2026-12-05", 1, 1]);
   assert.deepStrictEqual([opts.max_batches, opts.groups_override], [1, differ]);
-  assert.strictEqual(load.reconcile_is_due({ last_run_stats: writes.pop().stats }, "2026-12-06"), true);
+  { const w = writes.pop(); assert.strictEqual(load.reconcile_is_due({ last_run_status: w.status, last_run_stats: w.stats }, "2026-12-06"), true); }
   // all repaired: done
   r = await load.reconcile_step(conn(prev), { now: NOW, plan_fn: async () => ({ groups: 2021, differ }), apply_fn: async () => ({ behind_groups: 0, systems: ["A", "B"] }) });
   assert.strictEqual(r.done_on, "2026-12-06");
-  assert.strictEqual(load.reconcile_is_due({ last_run_stats: writes.pop().stats }, "2026-12-06"), false);
+  { const w = writes.pop(); assert.strictEqual(load.reconcile_is_due({ last_run_status: w.status, last_run_stats: w.stats }, "2026-12-06"), false); }
   // a failure: status error, the last done date kept, the error is the message only
   const pgErr = Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014", detail: "Failing row contains (PATIENT_DOE_SYNTH)" });
   await assert.rejects(load.reconcile_step(conn(prev), { now: NOW, plan_fn: async () => { throw pgErr; } }), /canceling statement/);
@@ -655,4 +656,94 @@ test("root index.js: one hook, inside the PHILIPS_CV branch, after the system lo
   assert.ok(loop > 0 && loop < from && from < flush, "loop < hook < flush");
   const rest = src.slice(0, from) + src.slice(from + block.length);
   assert.doesNotMatch(rest, /insight\/philips_cv|run_philips_cv_insight|stage_wrapper|INSIGHT_PHILIPS_CV/);
+});
+
+// ---------------------------------------------------------------- Codex CV-5 review (P2-1..3)
+
+test("Codex CV-5 P2-1: connection errors carry the host / IP in their MESSAGE: masked in the run log (real logger), job_state, records and CLI", async () => {
+  const addLogEvent = realAddLogEvent();
+  const { run_philips_cv_insight } = require("../index");
+  const HOST = "db-synth-17.example.internal";
+  const cases = [
+    Object.assign(new Error(`getaddrinfo ENOTFOUND ${HOST}`), { code: "ENOTFOUND", hostname: HOST }),
+    Object.assign(new Error("connect ECONNREFUSED 10.20.30.40:5432"), { code: "ECONNREFUSED", address: "10.20.30.40" }),
+    Object.assign(new Error("connect ETIMEDOUT [fd00:abcd::17]:5432"), { code: "ETIMEDOUT" }),
+    new Error(`Hostname/IP does not match certificate's altnames: Host: ${HOST}. is not in the cert's altnames: DNS:other-synth.example.internal`),
+    new Error(`timeout expired connecting to ${HOST}`),
+  ];
+  await withEnv({ PG_HOST: HOST }, async () => {
+    for (const err of cases) {
+      const run_log = { run_id: RUN_LOG.run_id, log_events: [] };
+      await on(() => run_philips_cv_insight(run_log, addLogEvent, { connect: () => { throw err; }, stage: fakeStage() }));
+      const text = JSON.stringify(run_log.log_events);
+      assert.deepStrictEqual(run_log.log_events.map((e) => `${e.type}:${e.note.step}`), ["ERROR:stage"], err.message);
+      for (const s of [HOST, "10.20.30.40", "fd00:abcd::17", "other-synth"]) assert.ok(!text.includes(s), `${s} leaks from: ${err.message}`);
+      assert.match(text, /<host>|<ip>/);
+      // the outer catch (a failed require) masks too
+      const rl2 = { run_id: RUN_LOG.run_id, log_events: [] };
+      await on(() => run_philips_cv_insight(rl2, addLogEvent, { wrapper: { get run_insight_stage() { throw err; } } }));
+      for (const s of [HOST, "10.20.30.40", "fd00:abcd::17"]) assert.ok(!JSON.stringify(rl2.log_events).includes(s), `outer catch leaks ${s}`);
+    }
+    // job_state stats.error (extract_step) and the rehearsal record
+    const writes = [];
+    const conn = { oneOrNone: async () => ({ watermark_id: "1" }), any: async (q) => { if (q === load.LIST_SQL) return []; throw cases[1]; },
+      tx: async (cb) => cb({ none: async (q, p) => writes.push(p[5]) }) };
+    await assert.rejects(load.extract_step(conn, {}));
+    assert.ok(!writes[0].includes("10.20.30.40") && writes[0].includes("<ip>"));
+    const rec = stage.run_record("x", { ok: false, failed: "extract", error: cases[0], steps: { extract: { error: require("../safe_error").safe_message(cases[0]), ms: 1 } } });
+    assert.ok(!JSON.stringify(rec).includes(HOST));
+  });
+  // the mask keeps what is useful: codes, clock times, paths, safe PG messages
+  const { mask, safe_error } = require("../safe_error");
+  assert.strictEqual(mask("canceling statement due to statement timeout"), "canceling statement due to statement timeout");
+  assert.strictEqual(mask("source row 134107797 at 2026-11-03T12:30:45 outside its span"), "source row 134107797 at 2026-11-03T12:30:45 outside its span");
+  assert.strictEqual(mask("connect ECONNREFUSED 10.20.30.40:5432"), "connect ECONNREFUSED <ip>");
+  // a host that is not PG_HOST (a typo in .env, a replica): masked by its DNS error code
+  await withEnv({ PG_HOST: undefined, REDIS_IP: undefined }, async () => {
+    assert.strictEqual(mask("getaddrinfo ENOTFOUND replica-synth.example.internal"), "getaddrinfo ENOTFOUND <host>");
+    assert.strictEqual(mask("getaddrinfo EAI_AGAIN replica-synth"), "getaddrinfo EAI_AGAIN <host>");
+  });
+  const se = safe_error(Object.assign(new Error("connect ECONNREFUSED 10.20.30.40:5432"), { code: "ECONNREFUSED", detail: "LEAK" }));
+  assert.strictEqual(se.code, "ECONNREFUSED");
+  assert.match(se.stack, /^Error \[ECONNREFUSED\]: connect ECONNREFUSED <ip>\n\s+at /);
+  assert.ok(!JSON.stringify({ s: se.stack, m: se.message, d: se.detail }).includes("LEAK"));
+});
+
+test("Codex CV-5 P2-2: a later failed or partial run (stage or manual) on the same UTC date makes the reconciliation due again", async () => {
+  const today = "2026-12-02";
+  const due = load.reconcile_is_due;
+  assert.strictEqual(due({ last_run_status: "ok", last_run_stats: { done_on: today, left: 0 } }, today), false, "done today");
+  assert.strictEqual(due({ last_run_status: "error", last_run_stats: { done_on: today, left: 0, error: "statement timeout" } }, today), true, "failed after a success today");
+  assert.strictEqual(due({ last_run_status: "ok", last_run_stats: { done_on: today, left: 1 } }, today), true, "partial after a success today");
+  assert.strictEqual(due({ last_run_status: "ok", last_run_stats: { done_on: "2026-12-01", left: 0 } }, today), true, "yesterday");
+  assert.strictEqual(due(null, today), true);
+  // the real sequence: morning success -> noon manual repair fails -> the next stage run reconciles
+  let row = null;
+  const conn = { oneOrNone: async () => row, tx: async (cb) => cb({ none: async (q, p) => { row = { last_run_status: p[3], last_run_stats: JSON.parse(p[4]) }; } }) };
+  const differ = [{ system_id: "A", g: "g1", min_id: "5" }];
+  await load.reconcile_step(conn, { now: new Date(`${today}T00:18:00Z`), plan_fn: async () => ({ groups: 9, differ: [] }) });
+  assert.strictEqual(due(row, today), false);
+  await assert.rejects(load.reconcile_step(conn, { now: new Date(`${today}T12:00:00Z`), plan_fn: async () => ({ groups: 9, differ }),
+    apply_fn: async () => { throw new Error("canceling statement due to statement timeout"); } }));
+  assert.deepStrictEqual([row.last_run_status, row.last_run_stats.done_on], ["error", today]);
+  assert.strictEqual(due(row, today), true, "the 12:48 stage run retries");
+  const f = recSteps();
+  await stage.run_stage(stageConn({ reconcile_row: row }), { now: new Date(`${today}T12:48:00Z`), steps: f.steps });
+  assert.strictEqual(f.order[0].name, "reconcile");
+});
+
+test("Codex CV-5 P2-3: the rehearsal fails as incomplete when its forced reconciliation leaves repairs (two systems, one repair batch)", async () => {
+  const f = rehearsalDb({ behind: 1 });
+  f.deps.steps.reconcile = async () => ({ groups: 10, differ: 2, repaired: 1, left: 1, done_on: "2026-12-01", systems: ["SME00001"] });
+  const lines = [];
+  const r = await withPreflight(() => stage.rehearse_stage(f.db, { log: (s) => lines.push(s), deps: f.deps }));
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.checks.caught_up, true, "the ordinary extract is caught up");
+  assert.strictEqual(r.checks.reconcile_left, 1);
+  assert.ok(lines.some((l) => /INCOMPLETE: the forced reconciliation left 1 groups/.test(l)));
+  assert.strictEqual(r.rolled_back, true);
+  // and nothing left: PASS
+  const g = rehearsalDb({ behind: 1 });
+  const r2 = await withPreflight(() => stage.rehearse_stage(g.db, { deps: g.deps }));
+  assert.deepStrictEqual([r2.ok, r2.checks.reconcile_left], [true, 0]);
 });

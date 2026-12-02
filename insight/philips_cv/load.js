@@ -33,6 +33,7 @@ const { pgp } = require("../db");
 const { RULE_VERSION, REGISTRY, MEMO_CODES, META_CODE_KEY, check_fact } = require("./rules");
 const { group_pass, prepare, build_day, diff, span_days, new_skipped, HISTORY_START, PART_END, day_of, next_day } = require("./extract");
 const { record_pending } = require("./pending");
+const { safe_message } = require("./safe_error");
 
 const JOB = "philips_cv_extract";
 const LOCK_KEY = "insight_philips_cv";
@@ -456,7 +457,8 @@ async function run_meta(c, systems, { write }) {
 // Lock-free core (the caller holds both locks: run_apply / run_reconcile, or CV-5's stage, plan §10.3).
 // From the watermark: plan, then one transaction per batch; then the software-version facts.
 // groups_override (reconcile): re-read exactly these groups; the watermark doesn't move. max_batches bounds
-// both paths (the stage: 1). stats.error is e.message only: never a PG error's detail / query (plan §10.7).
+// both paths (the stage: 1). stats.error is the masked message only (safe_error.js): never a PG error's detail / query,
+// never a host / IP (plan §10.7, Codex CV-5 P2-1).
 async function extract_step(conn, { run_id, started_at = new Date(), system = null, max_batches = null, log = () => {}, groups_override = null }) {
   const job = await read_job(conn);
   const W = job ? Number(job.watermark_id) : 0;
@@ -494,7 +496,7 @@ async function extract_step(conn, { run_id, started_at = new Date(), system = nu
     stats.meta = { rows: meta.rows, inserted: meta.facts.length, skipped: meta.skipped };
     await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "ok", stats }));
   } catch (e) {
-    stats.error = e.message;
+    stats.error = safe_message(e);
     await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "error", stats })).catch(() => {});
     throw e;
   }
@@ -520,8 +522,10 @@ const utc_day = (d) => new Date(d).toISOString().slice(0, 10);
 async function read_reconcile(c) {
   return c.oneOrNone("SELECT last_run_status, last_run_stats FROM insight.job_state WHERE job_name = $1", [RECONCILE_JOB]);
 }
-// Due unless a run of the same UTC date left nothing to repair.
-const reconcile_is_due = (row, today) => !(row && row.last_run_stats && row.last_run_stats.done_on === today);
+// Due unless the LAST run (stage or manual) succeeded on this UTC date and left nothing to repair: a later failed
+// or partial run makes it due again, whatever date an earlier run completed (Codex CV-5 P2-2).
+const reconcile_is_due = (row, today) => !(row && row.last_run_status === "ok" && row.last_run_stats
+  && row.last_run_stats.done_on === today && !row.last_run_stats.left);
 async function reconcile_due(c, today) { return reconcile_is_due(await read_reconcile(c), today); }
 
 async function write_reconcile(c, { run_id, started_at, status, stats }) {
@@ -556,7 +560,7 @@ async function reconcile_step(conn, { run_id, started_at = new Date(), now = new
     await conn.tx((t) => write_reconcile(t, { run_id, started_at, status: "ok", stats }));
     return { ...stats, today };
   } catch (e) {
-    await conn.tx((t) => write_reconcile(t, { run_id, started_at, status: "error", stats: { ...stats, error: e.message } })).catch(() => {});
+    await conn.tx((t) => write_reconcile(t, { run_id, started_at, status: "error", stats: { ...stats, error: safe_message(e) } })).catch(() => {});
     throw e;
   }
 }

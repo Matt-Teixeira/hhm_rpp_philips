@@ -11,6 +11,7 @@ The `PHILIPS_CV` job calls `index.js` after its system loop; it is off (loads no
 | `identity.js` | `norm`, `event_hash`, memo reports (pure) |
 | `index.js` | The thin caller of the CV-5 stage (switch, `DRY_RUN`, the vendored `../stage_wrapper.js`) |
 | `stage.js` | CV-5: reconcile (daily) → extract (one batch) → derive, summaries, `stage --rehearse` |
+| `safe_error.js` | CV-5: masks hosts / IPs in error text for the run log, job state, rehearsal and CLI (Codex CV-5 P2-1) |
 | `count.js` | Stretches, views, statuses, counts, occurrences (pure) |
 | `extract.js` | A group's spans and skips; a system-day's facts; the fact diff (pure) |
 | `load.js` | Batches and watermark, exports / spans, rebuild per day, frozen days, locks, sw_version, dry run |

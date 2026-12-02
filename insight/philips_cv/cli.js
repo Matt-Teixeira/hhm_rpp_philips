@@ -213,6 +213,6 @@ async function main() {
   }
 }
 
-if (require.main === module) main().catch((e) => { console.error(`FAILED: ${e.message}`); process.exitCode = 2; });
+if (require.main === module) main().catch((e) => { console.error(`FAILED: ${require("./safe_error").safe_message(e)}`); process.exitCode = 2; });
 
 module.exports = { args, dry_run, confirm, prev_month };

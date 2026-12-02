@@ -29,6 +29,7 @@
 // The PHILIPS_CV job loads it only through the CV-5 stage (./stage.js), when INSIGHT_PHILIPS_CV_ENABLED=true.
 const { pgp } = require("../db");
 const { with_locks, preflight, JOB: EXTRACT_JOB } = require("./load");
+const { safe_message } = require("./safe_error");
 const { read_pending, scope_from_pending, DERIVE_JOB } = require("./pending");
 const { GROUP, label, RULE_VERSION } = require("./rules");
 const { CODE_CATEGORY } = require("./code_categories");
@@ -183,7 +184,7 @@ async function derive_step(conn, { full = false, run_id = null, started_at = new
     await conn.tx((t) => write_last_run(t, { run_id, started_at, status: "ok", stats, watermark_id: ex ? ex.w : null }));
     return { stats, pending_after: await read_pending(conn) };
   } catch (e) {
-    await conn.tx((t) => write_last_run(t, { run_id, started_at, status: "error", stats: { full, daily, error: e.message } })).catch(() => {});
+    await conn.tx((t) => write_last_run(t, { run_id, started_at, status: "error", stats: { full, daily, error: safe_message(e) } })).catch(() => {});
     throw e;
   }
 }

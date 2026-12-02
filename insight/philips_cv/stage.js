@@ -18,6 +18,7 @@ const { pgp } = require("../db");
 const load = require("./load");
 const derive = require("./derive");
 const { read_pending, DERIVE_JOB } = require("./pending");
+const { safe_message } = require("./safe_error");
 
 const LOCK_KEY = load.LOCK_KEY;
 const BACKFILL_LOCK = load.BACKFILL_LOCK;
@@ -74,7 +75,7 @@ async function run_stage(conn, { now = new Date(), run_id = null, reconcile = "a
       try {
         out.steps[name] = { ...(await fn()), ms: Date.now() - t0 };
       } catch (e) {
-        out.steps[name] = { error: e.message, ms: Date.now() - t0 };
+        out.steps[name] = { error: safe_message(e), ms: Date.now() - t0 };
         Object.assign(out, { ok: false, failed: name, error: e });
         break;
       }
@@ -159,7 +160,7 @@ function run_record(label, res) {
   const ms = Object.values(res.steps).reduce((n, s) => n + s.ms, 0);
   const systems = res.steps.extract && res.steps.extract.systems ? res.steps.extract.systems : [];
   const rsystems = res.steps.reconcile && res.steps.reconcile.systems ? res.steps.reconcile.systems : [];
-  return { label, ok: res.ok, failed: res.failed, error: res.error ? res.error.message : null, ms, watermarks: res.watermarks,
+  return { label, ok: res.ok, failed: res.failed, error: res.error ? safe_message(res.error) : null, ms, watermarks: res.watermarks,
     watermarks_equal: res.watermarks_equal, steps, warnings, systems: [...new Set([...systems, ...rsystems])].sort(),
     behind_groups: res.steps.extract ? res.steps.extract.behind_groups : null };
 }
@@ -222,8 +223,11 @@ async function rehearse_stage(db, { log = () => {}, now = () => new Date(), max_
             throw Object.assign(new Error("ROLLBACK (rehearsal)"), { rehearsal: { preflight: pre, before, after: null, runs, checks, ok: false } });
           }
           const left = await read_state(t);
+          // the forced reconciliation must leave nothing to repair: a bounded rehearsal never reports debt as caught up (Codex CV-5 P2-3)
+          const rec = runs.find((r) => r.steps.reconcile);
           const checks = { runs_ok: true, caught_up, not_run, watermarks_equal_after_each_run: runs.every((r) => r.watermarks_equal),
-            derive_left: { pending: left.pending, codes_owed: left.codes_owed } };
+            derive_left: { pending: left.pending, codes_owed: left.codes_owed }, reconcile_left: rec ? rec.steps.reconcile.left : null };
+          if (checks.reconcile_left) log(`INCOMPLETE: the forced reconciliation left ${checks.reconcile_left} groups to repair (one batch per run)`);
           // pending derive = full rebuild
           const fp_pending = await t.one(derive.FINGERPRINT_SQL);
           const t1 = Date.now();
@@ -255,7 +259,7 @@ async function rehearse_stage(db, { log = () => {}, now = () => new Date(), max_
           log(`non-Philips rows (findings, catalogs, job state): ${others_differ.length ? `CHANGED in ${others_differ.join(", ")}` : "unchanged"}`);
           const after = { counts: await t.one(COUNTS_SQL) };
           log(`after (inside the transaction): ${JSON.stringify(after)}`);
-          const ok = checks.watermarks_equal_after_each_run && !checks.derive_left.pending.length && !checks.derive_left.codes_owed
+          const ok = checks.watermarks_equal_after_each_run && checks.reconcile_left === 0 && !checks.derive_left.pending.length && !checks.derive_left.codes_owed
             && checks.derive_pending_eq_full.same && checks.verify_derive.ok
             && checks.verify.ok && checks.others_unchanged.same;
           throw Object.assign(new Error("ROLLBACK (rehearsal)"), { rehearsal: { preflight: pre, before, after, runs, checks, ok } });
