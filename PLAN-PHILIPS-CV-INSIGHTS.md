@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-02):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15), on track; the 5 clean days run to ~2026-12-05 14:03 UTC. Backfill done (§7.16). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed (`dfd5dea`, §8.2), pulled on prod, not applied; both grants done. CV-2 (§8.11–§8.12) and CV-3 (§9) built, reviewed, on DEV; extract guard `c2b90ed` (§7.15). **Dry runs on prod: all five attached months PASS and ACCEPTED; old/new parser check ACCEPTED (§8.7).** After the gate: you apply 010, promote and pull Philips, then the first `--apply`, verify per system, derive (`~/philips_cv_evidence/PROD-STEPS-010-CV2.md` steps 3, 5, 7–12).
+**Next (2026-12-02):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15), on track; the 5 clean days run to ~2026-12-05 14:03 UTC. Backfill done (§7.16). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed (`dfd5dea`, §8.2), pulled on prod, not applied; both grants done. CV-2 (§8.11–§8.12) and CV-3 (§9) built, reviewed, on DEV; extract guard `c2b90ed` (§7.15). **Dry runs on prod: all five attached months PASS and ACCEPTED; old/new parser check ACCEPTED (§8.7).** **CV-5 design in §10 (Codex draft checked and simplified, §10.1); Q47–Q58 await your answers; build nothing until agreed.** After the gate: you apply 010, promote and pull Philips, then the first `--apply`, verify per system, derive (`~/philips_cv_evidence/PROD-STEPS-010-CV2.md` steps 3, 5, 7–12).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -1404,3 +1404,292 @@ masked): a new export with a non-nested view of a stored second moves the stored
 (A–D, `shared_sources` 0) and the rolled-back rehearsal PASS; 10000015: 22 events for 418 facts (19 each);
 every system's last day `partial`.
 
+---
+
+## 10. CV-5: the stage — design (drafted 2026-12-02; Q47–Q58 NOT AGREED; nothing built)
+
+**What CV-5 is** (§4): a stage at the end of the `PHILIPS_CV` job that keeps the facts, daily and codes current:
+**extract → derive** in one run, with §9's pending protocol (Q46), behind `INSIGHT_PHILIPS_CV_ENABLED` (off by
+default). It does not replace the first manual applies: the CV-1b gate, then `PROD-STEPS-010-CV2.md` steps 3, 5,
+7–12, come first and stay as they are. The stage only ever continues from the state they leave.
+
+Precedent (read only): `hhm_rpp_ge` PLAN-MRI §11 (MRI-5: the stage, hook, rehearsal and watch), §12 (MRI-5b: the
+shared `insight/stage_wrapper.js`), `insight/stage_wrapper.js`, `insight/mri/index.js` + `stage.js`, and the GE
+`index.js` hook blocks. A first draft of this section (by Codex, same day) was checked against the code and prod.
+Where it added protocol, the measurements in §10.1 showed simpler answers, so this version replaces it (the
+differences are listed at the end of §10.1).
+
+### 10.1 Evidence (code reads; prod reads through `q.js` only, 2026-12-02)
+
+| What | Found | Consequence |
+|---|---|---|
+| Root `index.js` | the `PHILIPS_CV` system loop is awaited system by system; then `dbInsertLogEvents` → `writeLogEvents` → `process.exit()` | one hook after the loop, before the log flush (as GE). The stage sees every row this run committed |
+| Writers of `log.philips_cv_eventlog` | the CV parser (one INSERT per folder, systems one after another) and the backfill tool (holds `philips_cv_backfill` while it inserts) | a commit **below** the watermark needs two writers inserting at once: the backfill tool (fenced by its lock) or two overlapping `PHILIPS_CV` processes (runs take 2.4–32.8 s, `out/74_watch_20261202b.txt`) |
+| `load.run_apply` | takes both locks (`with_locks`), preflight, then the body; already has `max_batches` | split out a lock-free `extract_step(conn, …)` (as GE MRI); `run_apply` keeps its behaviour |
+| `derive.derive_step` | already lock-free; records `extract_watermark` in its stats; leaves `philips_cv_derive.watermark_id` at 0 | the stage calls it as is (one small change in Q52) |
+| Reconciliation scan (`load.js ALL_GROUPS_SQL`, prod) | **26.7 s, 1.44 M buffers (~11 GB) read from disk**, 25.2 M source rows, 2,021 groups, July–Dec (`sql/95` → `out/95`) | daily, not every 30 min (Q51) |
+| Source indexes | `(system_id, capture_datetime)`, `(id, capture_datetime)` pkey, `capture_datetime` | the per-run listing (`id > W`) and the group reads are index lookups |
+| Extract speed | November dry run: 4.18 M rows in 164 s (~25 k rows/s), 510 k facts; largest group 444,839 rows (§8.1) | a 50 k batch ≈ 2 s; the largest export alone ≈ 18 s |
+| Facts on prod after steps 7–12 | ≈ 2.5–3 M (five months at ~0.5 M a month) | the codes rebuild (scan of all facts, whenever codes are owed) is the one per-run cost that grows. I measure it after runbook step 11 (Q53) |
+| `util/gzip_file.js` | `insert_buffer` doesn't await its `log.saved_files` insert. The Philips `index.js` calls `process.exit()`, so a save still pending could be cut off | measured: **31 of 32 exports since day 2 have their saved file; the 1 without is SME14784 11-30 15:48, the run of the known `extract` ERROR**, whose `break` skips the save (fixed by `c2b90ed`). **0 lost to the missing await** (`sql/93`, `sql/94`). A stage only adds time before the exit, so it can only let more saves finish (Q57) |
+| `util/dry_run.js` | read-only Postgres comes from `PGOPTIONS`; `insight/db.js` passes its own `options`, which override it | under `DRY_RUN` the stage's pool would **not** be read-only, so the stage must not run (Q48) |
+| Logging | `addLogEvent` stores `note` and, for ERROR, `err.stack` (message + stack). It never stores a PG error's `detail`, `where` or `query`. The stage's own messages carry ids, counts and lengths only (`rules.js` prints a dim's length, not the dim). No stage statement casts source text | no logger adapter is needed. A test guards it (Q54) |
+| `insight.job_state` | keyed by `job_name`, no CHECK on names; `insight_writer` already inserts rows (`record_pending`); 010 doesn't touch it | a `philips_cv_reconcile` row needs no migration |
+
+**Changed from the first draft, and why:**
+- **Q60 gone as a prerequisite:** 0 lost saves (above). The same call as GE MRI-5 (§11.9): the missing await was
+  noted and fixed later as its own ingest change.
+- **Reconciliation date in its own row**, not a field that every extract write (manual applies included) would
+  have to carry over.
+- **No slot admission and no event-loop yielding:** the wrapper bounds the stage at ~5.2 min and the next slot
+  is 30 min away. An overlapping stage skips on the lock, and the ingest never takes insight locks.
+- **No allow-list logger adapter** (Logging row above). One PHI test instead.
+- **Derive stores the watermark it derived through.** With that one line, GE's "watermarks equal" check means
+  the same thing here.
+- **New: a promotion hazard** (Q58). CV-5 commits must not reach `DEV` before your step-5 promotion.
+
+### 10.2 Hook, switch, isolation (Q48)
+
+In root `index.js`, after the system loop and before `await dbInsertLogEvents(pgp, run_log)`, the GE block
+verbatim:
+
+```js
+if (shell_value[0] === "PHILIPS_CV") {
+  try {
+    const { run_philips_cv_insight } = require("./insight/philips_cv");
+    await run_philips_cv_insight(run_log, addLogEvent);
+  } catch (error) {
+    try { await addLogEvent(E, run_log, "run_philips_cv_insight", cat, null, error); } catch (_) { /* the log flush must still run */ }
+  }
+}
+```
+
+- `insight/philips_cv/index.js` is the thin caller (as `insight/mri/index.js`). It has no top-level `require`.
+  It returns at once unless `INSIGHT_PHILIPS_CV_ENABLED === "true"` **and** `util/dry_run.js isDryRun()` is false.
+  Off: no wrapper, no `db.js`, no connection, no event.
+- On: the vendored wrapper (Q49), its own `insight_writer` pool (`INSIGHT_PG_USER` / `INSIGHT_PG_PW`, already
+  added at runbook step 7). It never falls back to the ingest login, and it never rejects.
+- Nothing in the ingest moves: query, loop, parsers, Redis, saves, offline updates, log flush, exit. Every ingest
+  commit is done before the hook. The stage writes only `insight.philips_cv_*` and its `job_state` rows.
+  `PHILIPS_CT` and every other branch never enter the block.
+
+### 10.3 Wrapper (Q49)
+
+Vendor `hhm_rpp_ge/insight/stage_wrapper.js` **byte-identical** to `insight/stage_wrapper.js`, pinned like
+`insight/db.js`: a test checks SHA-256 `148e8487d9a0477c69a7a985a1d0954c7d607c180b19750a6dbb42b51c56d5e1` (GE
+`1a659ef`, unchanged through `dfd5dea`, which is on prod). No runtime import from the GE repo; an upstream change
+is a deliberate, reviewed re-vendor. Philips CT reuses it later under its own switch (§2 item 2).
+
+The wrapper takes one lock (`LOCK_KEY = insight_philips_cv`). `stage.run_stage` takes the second,
+`philips_cv_backfill`, with `pg_try_advisory_lock` on the same connection, before any read. If it is busy:
+no work, and `{ ok: false, failed: "backfill_lock" }`, which the wrapper logs as a WARN summary. The stage
+releases it in `finally`, and a lost connection releases both locks. The stage calls the lock-free cores, never
+`run_apply` / `run_derive` (advisory locks are re-entrant, so the counts would stack). The lock order is the
+same as the CLI's `with_locks`.
+
+### 10.4 One run (Q50–Q52)
+
+`stage_preflight`: the apply preflight (limited writer, schema ≥ 10, both grants, `pcv.*` catalog = registry),
+plus an existing `philips_cv_extract` row. Without that row: WARN and skip. **The stage never bootstraps
+history**; that is runbook steps 8–10. Pending days or an `error` status left by an interrupted run are normal
+recovery work, not a reason to skip.
+
+`run_stage(conn)`, each step only if the one before succeeded:
+
+1. **reconcile** (only when due, Q51): `reconcile_plan` over the attached months. If groups differ, re-read
+   **at most one batch** of them through the existing override path, which gets the `max_batches` it lacks
+   today. The `philips_cv_reconcile` row is marked done for the UTC date only when no difference is left. Else
+   it stays due, and the next run scans again.
+2. **extract**: `extract_step` with `max_batches = 1`: whole export groups, ~50 k rows, a larger group alone
+   (§8.4). Then the software-version facts (`run_meta`, every run, as now). One small fix while factoring:
+   when every listed group above the watermark is already accounted for, the watermark moves to the top id
+   (today it waits for the next new group). Returns `behind_groups` / `behind_rows`: candidates not taken.
+3. **derive**: `derive_step` as is: every pending system (> 31 days → full), then codes if owed. It runs on a
+   run with no new export too, so a failed earlier derive is paid.
+4. **state**: read both watermarks and the pending state.
+
+**Q52, completion as GE:** on success, `derive_step` also sets `philips_cv_derive.watermark_id` to the extract
+watermark it read under the locks. That is one line in `write_last_run`, and `record_pending` never touches it.
+`watermarks_equal` = extract = derive **and** pending empty **and** codes not owed. The wrapper logs INFO when
+`ok && watermarks_equal`, else WARN, unchanged. `behind_*` is reported separately: equal watermarks mean
+"derived through this extract", not "caught up with the source".
+
+Transactions are as built: one per batch (facts, exports, spans, days, watermark, pending), one for `run_meta`,
+one per derived system, one for codes. A deadline or failure rolls back only the open transaction; what was
+owed stays owed.
+
+### 10.5 Late commits: the daily reconciliation (Q51)
+
+Q34 (AGREED) asked for a daily reconciliation, whatever the capture age. The measured scan (26.7 s, ~11 GB) makes
+"daily" the right frequency: affordable once a day, wasteful every 30 minutes. A late commit below the
+watermark needs two concurrent writers (§10.1), so it is rare, and it is caught within a day.
+
+- **Due** when the `philips_cv_reconcile` row has no `ok` run finished on today's UTC date. In practice this is
+  the 00:18 run. A run lost in that slot (as on 12-01, no log partition) just moves it to the next slot.
+- **Row:** `job_name = 'philips_cv_reconcile'`, `last_run_status` / `last_run_finished_at`, and stats
+  `{ groups, differ, repaired, left }`. It is written only by the stage and by `cli.js reconcile --apply`.
+  The manual tool marks the day done too when it leaves 0.
+- A difference is WARN with counts. The repair goes through the same batch path (re-read, rebuild touched days,
+  pending), so derive pays it in the same run.
+
+### 10.6 Time inside the :18 / :48 slot (Q53)
+
+| Bound | Value (vendored wrapper, unchanged) |
+|---|---|
+| connect / statement / client backstop | 10 s / 120 s / 135 s |
+| lock wait | 5 s (`db.js`); both advisory locks are try-locks |
+| whole stage | 300 s after connecting, then the connection is killed (open transaction rolls back) |
+
+| Run kind | Expected (to be measured in the rehearsal) |
+|---|---|
+| no new export (most runs) | listing + `run_meta` (52 k metadata rows) + nothing to derive: a few seconds |
+| one export (4–20 k rows) | + ~1 s extract + 1–3 days of daily + **codes rebuild over all facts** (≈ 3 M, the unknown) |
+| largest export (445 k rows) | ≈ 18 s extract alone |
+| the daily reconciliation run | + 26.7 s scan (cold) |
+
+**Targets:** stage ≤ 120 s on every run kind, and derive WARN > 30 s (as MRI Q3). Right after runbook step 11,
+the first `derive --apply` on prod, I time `CODES_ROWS_SQL` read-only (`q.js`, EXPLAIN ANALYZE), before CV-5 is
+enabled. If it is already near 30 s, a
+cheaper codes rebuild becomes a reviewed change before enabling. A repeated deadline is a blocker, never a reason
+to raise the limits.
+
+The worst case is ~33 s ingest + ~310 s stage ≈ 6 min against a 30-min slot. If a run ever overlaps the next,
+the next stage skips on the lock (INFO), and the ingest is unaffected: it never takes insight locks. The
+watermark stays safe, because ids the stage can't yet see are higher than every id it has read.
+The run log is written after the stage, so its `inserted_at` moves later by the stage's time. The inserts
+themselves, which the alert processor reads at :24 / :54, are committed before the hook.
+
+### 10.7 Logging and PHI (Q54)
+
+The same `run_log` and flush as the ingest, in `util.app_run_logs`: `func = run_philips_cv_insight`, one event
+per step and a summary (the wrapper's), in `verbose_log`; WARN / ERROR also in `warn_error_logs`. Off: no event.
+
+| Step | Fields |
+|---|---|
+| reconcile | due, groups, differ, repaired, left, ms |
+| extract | from / to watermark, groups, rows, batches, facts inserted / updated / deleted / kept, days rebuilt, days pending, frozen touches, skipped (by kind), seconds by status, meta inserted, behind_groups / rows, ms |
+| derive | systems, days, full, daily deleted / inserted, codes, pending after, ms |
+| summary | ok, failed, ms, watermarks, watermarks_equal (the wrapper's) |
+
+WARN: behind > 0 after a run, reconcile difference, frozen touch, derive > 30 s, preflight skip, backfill-lock
+skip. ERROR: a failed step or the deadline. A primary-lock skip is INFO (the wrapper's).
+
+**PHI** (Q6, Q31, §8.6): every field above is a count, system id, watermark, metric key or closed-vocabulary dim.
+Error messages are the stage's own (no values) or PostgreSQL's message text, never `detail` / `query` (§10.1).
+A test feeds the hook a failing stage whose PG-style error has synthetic patient, exam and series ids, a name,
+memo text, an IP and a serial in `detail`, `where`, `query` and the fact arrays. None of them may appear in the
+run log or in `job_state`. The existing ingest events hold `first_row` / `last_row` (unchanged, not ours to
+alter). So the monitor selects only the stage's fields in SQL and never prints a whole log.
+
+### 10.8 Proof and rehearsal (Q55)
+
+**Ingest unchanged, switch off and on, DB-free** (as MRI-5 `hook_compare.sh`): run the current `index.js` and the
+hooked one with stubbed DB, Redis, files, clock, uuid and exit, on the same synthetic `PHILIPS_CV` input. The
+cases: switch unset, `false`, `TRUE`, `1`, `true` + `DRY_RUN=1`, then `true` with success, each lock busy,
+preflight skip, step failure, deadline, failed require and a throwing logger. Every ingest call, its arguments
+and their order must be identical. With the switch on, the only difference allowed is the stage's events.
+Off loads only `insight/philips_cv/index.js`. `PHILIPS_CT` is identical in every case.
+
+**Replay = incremental** (§4), for this scope:
+- **extract:** the stored facts, built one batch per run, must equal the independent from-scratch SQL
+  (`verify`). That is how the accepted dry runs were checked, now on the incremental state. Locally (PG14,
+  masked): one-batch stage runs to completion, an interrupted run then resumed, and one unbounded `--apply` from
+  zero must give identical facts / spans / days fingerprints (surrogate ids and timestamps excluded).
+- **derive:** after each rehearsed run, "pending rebuild = full rebuild" (fingerprints, as MRI), and
+  `verify-derive` E.
+- **findings** replay is CV-4's, not claimed here.
+
+**`cli.js stage --rehearse`** (you run it on prod, as MRI-5): both locks, then **one REPEATABLE READ
+transaction, always rolled back**:
+1. stage runs until caught up (one batch each; at most 20, reported);
+2. one run with the reconciliation forced due;
+3. one run with no new rows.
+
+On the uncommitted state it then checks: `verify` for the systems the runs touched (all-history verify is too
+long for one transaction, runbook step 10); `verify-derive`; pending = full; every non-Philips row of the catalogs,
+findings and `job_state` unchanged (same snapshot). After the ROLLBACK, both watermarks and the reconcile row
+must be unchanged and both locks free. It stops at the first failed run and lists the runs not run (the MRI-5 / MRI-5b review lessons).
+Sequence values consumed by rolled-back inserts are not counted as changes.
+
+**On prod, ingest off and on:** after the pull with the switch absent, the next runs must match the CV-1b
+baseline (`sql/74` categories: runs per slot, WARN / ERROR kinds, rows inserted = file lines, one saved file per
+export by `sql/93`). Then the same checks across the five days with the switch on.
+
+### 10.9 CV-5's own five clean days, monitor, rollback (Q56)
+
+They start at the first scheduled enabled run after the stage has caught up, with its UTC time recorded: 120 h,
+the 240 :18 / :48 slots. Every slot is reported, and every missing or duplicate one explained.
+
+| Check | Clean |
+|---|---|
+| stage | every slot has a summary; `ok` and `watermarks_equal` on each; no deadline; lock / preflight skips only when explained (a manual CLI session) |
+| freshness | `behind_groups` back to 0 by the next run; a reconcile `ok` on every UTC date; any difference repaired and explained |
+| ingest | `sql/74` counts and categories as the off baseline; one saved file per export |
+| time | stage ms by run kind; no overlap of the next slot; no stage session left |
+| end | `verify` per system PASS (runbook step 10's loop), `verify-derive` PASS, 0 unsafe fields in stage events |
+
+A failure, an unexplained gap or an ingest change restarts the five days after the fix. **Monitor:** a read-only
+SQL file run through `q.js`. It selects the stage events' fields (by `func`) and the `job_state` rows for the
+window and app, never whole logs, and it is reported as a table.
+
+**Rollback:** remove `INSIGHT_PHILIPS_CV_ENABLED` from the prod `.env` (or set anything other than `true`). The
+next cron run is off: no restart and no migration. Facts, watermarks and pending stay as they are, and the manual
+CLI (`--apply`, `derive --apply`) can carry on under the same locks.
+
+### 10.10 Order (Q58)
+
+1. **Now:** your answers to Q47–Q58. Nothing is built before that.
+2. **Build, local branch `cv5`, not pushed:** vendored wrapper + checksum test; `extract_step` split (manual
+   behaviour unchanged, its tests still green); `stage.js` (reconcile / extract / derive / state, summaries,
+   warnings, `stage --rehearse`); `index.js` caller; the derive watermark line; the root hook; tests (stage,
+   wrapper scenarios, PHI, hook isolation), `node --test insight/philips_cv/test/` and `node --test processing/
+   jobs/`; mutations of hook position, switch, `DRY_RUN`, lock order, pending clearing; local PG14 rehearsal +
+   the replay comparison; the DB-free hook harness.
+3. **One Codex round** (`REVIEW-CV5-HANDOFF.md`, stage + hook together); close once findings converge.
+4. **Promotion hazard:** your step-5 promotion pushes `origin/DEV` as it is. So CV-5 commits (I ask before
+   each) are pushed to `DEV` only **after** step 5 is done, or step 5 would ship the hook along with CV-2/CV-3.
+5. **After the gate and steps 3, 5, 7–12 are done and checked,** a numbered runbook: you promote / pull with the
+   switch absent → I confirm the off runs (`q.js`) → you run `stage --rehearse` (not at :18 / :48) → you accept
+   the timings → you add `INSIGHT_PHILIPS_CV_ENABLED=true` → the five days → close-out against §10.9.
+   `sudo -iu prod` is its own step.
+
+### 10.11 Questions (Q47–Q58; recommendation first; awaiting your answers)
+
+- **Q47 Scope and phase order.** **Recommended:** CV-5 = extract → derive, built now and enabled after the first
+  manual applies. That moves it before CV-4 in §4. CV-4's findings join the stage later with their own design,
+  review and watch (as MRI's findings step). CV-5's "replay = incremental" is then the extract / derive proof of
+  §10.8.
+- **Q48 Hook and switch.** **Recommended:** the GE block in root `index.js`, `PHILIPS_CV` only, after the loop
+  and before the log flush. On only for exactly `INSIGHT_PHILIPS_CV_ENABLED=true`, and never under `DRY_RUN` (the
+  stage's pool would not be read-only, §10.1).
+- **Q49 Wrapper.** **Recommended:** vendor GE `stage_wrapper.js` byte-identical with a checksum test (as `db.js`).
+  The second lock goes in Philips' `run_stage`, so the wrapper needs no fork.
+- **Q50 Per-run work.** **Recommended:** one extract batch (~50 k rows of whole groups, a larger group alone), the
+  software-version facts, then all owed derive / codes. On the reconciliation run, one repair batch first. No
+  bootstrap.
+- **Q51 Reconciliation.** **Recommended:** full scan once per UTC date (26.7 s measured), recorded in its own
+  `philips_cv_reconcile` row and done only when no difference is left. Not chosen: every run (~11 GB read every
+  30 min); a recent-capture window (it would break Q34's "whatever its capture age").
+- **Q52 Completion.** **Recommended:** derive stores the extract watermark it derived through, so the wrapper's
+  `watermarks_equal` (plus pending empty, codes paid) means what it means for GE. `behind_*` is reported
+  separately.
+- **Q53 Time.** **Recommended:** the wrapper's bounds unchanged. Target ≤ 120 s per run, derive WARN > 30 s. The
+  codes query is timed after runbook step 11, before enabling. A repeated deadline is a blocker. No slot admission
+  and no event-loop yielding (§10.6).
+- **Q54 Logs and PHI.** **Recommended:** the same `run_log`, step events + summary with the fields of §10.7, and
+  one PHI test (synthetic identifiers in PG error `detail` / `query` never reach the run log or `job_state`). No
+  logger adapter.
+- **Q55 Proof and rehearsal.** **Recommended:** the DB-free hook harness (off and on); local replay = incremental;
+  `stage --rehearse` on prod, run by you, rolled back, verifying the touched systems; the off / on ingest checks
+  on prod.
+- **Q56 Watch and rollback.** **Recommended:** five days / 240 slots, the §10.9 checks; rollback = remove the
+  switch line.
+- **Q57 The un-awaited save.** **Recommended:** not a CV-5 prerequisite: 0 saves lost since day 2, and a stage can
+  only let more finish (as GE MRI-5, §11.9). Porting GE's reviewed fix (`e970c1b`, PLAN-MRI §13) is a separate
+  ingest change, if you want it, planned on its own after the CV-1b gate.
+- **Q58 Order.** **Recommended:** §10.10, with CV-5 kept off `DEV` until your step-5 promotion is done. You keep
+  every promotion, pull, rehearsal and switch change.
+
+**Gate reminder (not CV-5):** when you say "check the gate" (on or after 2026-12-05 14:03 UTC):
+`node ~/philips_cv_evidence/scripts/q.js ~/philips_cv_evidence/sql/74_day2_watch.sql --timeout 900000` (~6+ min),
+with the five days reported as a table.
