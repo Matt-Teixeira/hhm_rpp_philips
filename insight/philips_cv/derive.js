@@ -26,7 +26,7 @@
 //             uncommitted rows.
 //   apply   : the pending scope (or --full), the codes if owed, then the job's last_run_* fields.
 //
-// Nothing in the PHILIPS_CV job loads this file until CV-5.
+// The PHILIPS_CV job loads it only through the CV-5 stage (./stage.js), when INSIGHT_PHILIPS_CV_ENABLED=true.
 const { pgp } = require("../db");
 const { with_locks, preflight, JOB: EXTRACT_JOB } = require("./load");
 const { read_pending, scope_from_pending, DERIVE_JOB } = require("./pending");
@@ -157,13 +157,16 @@ function derive_system_tx(conn, system_id, { full }) {
   });
 }
 
-async function write_last_run(c, { run_id, started_at, status, stats }) {
+// watermark_id (CV-5, plan §10.4 Q52): on success, the extract watermark this derive read under the locks, so
+// "extract watermark = derive watermark" means derived through it, as GE; null (an error) leaves it unchanged.
+async function write_last_run(c, { run_id, started_at, status, stats, watermark_id = null }) {
   await c.none(
     `INSERT INTO insight.job_state (job_name, last_run_stats) VALUES ($1, '{}'::jsonb) ON CONFLICT (job_name) DO NOTHING;
      UPDATE insight.job_state SET last_run_id = $2, last_run_started_at = $3, last_run_finished_at = now(), last_run_status = $4,
-            last_run_stats = coalesce(last_run_stats, '{}'::jsonb) || jsonb_build_object('last', $5::jsonb), updated_at = now()
+            last_run_stats = coalesce(last_run_stats, '{}'::jsonb) || jsonb_build_object('last', $5::jsonb),
+            watermark_id = coalesce($6::bigint, watermark_id), updated_at = now()
      WHERE job_name = $1`,
-    [DERIVE_JOB, run_id, started_at, status, JSON.stringify(stats)]);
+    [DERIVE_JOB, run_id, started_at, status, JSON.stringify(stats), watermark_id]);
 }
 
 // Lock-free core (the caller holds the locks: run_derive, or CV-5's stage).
@@ -177,7 +180,7 @@ async function derive_step(conn, { full = false, run_id = null, started_at = new
     const owed = systems.length > 0 || (await codes_owed(conn));
     const codes = owed ? await rebuild_codes_tx(conn, rebuild) : { skipped: "nothing pending" };
     const stats = { full, extract_watermark: ex ? ex.w : null, systems: systems.length, daily, codes };
-    await conn.tx((t) => write_last_run(t, { run_id, started_at, status: "ok", stats }));
+    await conn.tx((t) => write_last_run(t, { run_id, started_at, status: "ok", stats, watermark_id: ex ? ex.w : null }));
     return { stats, pending_after: await read_pending(conn) };
   } catch (e) {
     await conn.tx((t) => write_last_run(t, { run_id, started_at, status: "error", stats: { full, daily, error: e.message } })).catch(() => {});

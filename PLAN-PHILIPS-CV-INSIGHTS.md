@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-02):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15), on track; the 5 clean days run to ~2026-12-05 14:03 UTC. Backfill done (§7.16). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed (`dfd5dea`, §8.2), pulled on prod, not applied; both grants done. CV-2 (§8.11–§8.12) and CV-3 (§9) built, reviewed, on DEV; extract guard `c2b90ed` (§7.15). **Dry runs on prod: all five attached months PASS and ACCEPTED; old/new parser check ACCEPTED (§8.7).** **CV-5 design in §10: Q47–Q58 AGREED 2026-12-02; next the build on a local branch `cv5`, kept off `DEV` until your step-5 promotion (Q58).** After the gate: you apply 010, promote and pull Philips, then the first `--apply`, verify per system, derive (`~/philips_cv_evidence/PROD-STEPS-010-CV2.md` steps 3, 5, 7–12).
+**Next (2026-12-02):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15), on track; the 5 clean days run to ~2026-12-05 14:03 UTC. Backfill done (§7.16). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed (`dfd5dea`, §8.2), pulled on prod, not applied; both grants done. CV-2 (§8.11–§8.12) and CV-3 (§9) built, reviewed, on DEV; extract guard `c2b90ed` (§7.15). **Dry runs on prod: all five attached months PASS and ACCEPTED; old/new parser check ACCEPTED (§8.7).** **CV-5 (§10, Q47–Q58 AGREED) BUILT on local branch `cv5` (§10.12): tests, local PG14 rehearsal and hook harness pass; next one Codex round (`REVIEW-CV5-HANDOFF.md`); kept off `DEV` until your step-5 promotion (Q58).** After the gate: you apply 010, promote and pull Philips, then the first `--apply`, verify per system, derive (`~/philips_cv_evidence/PROD-STEPS-010-CV2.md` steps 3, 5, 7–12).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -1693,3 +1693,45 @@ CLI (`--apply`, `derive --apply`) can carry on under the same locks.
 **Gate reminder (not CV-5):** when you say "check the gate" (on or after 2026-12-05 14:03 UTC):
 `node ~/philips_cv_evidence/scripts/q.js ~/philips_cv_evidence/sql/74_day2_watch.sql --timeout 900000` (~6+ min),
 with the five days reported as a table.
+
+### 10.12 CV-5 built (2026-12-02, local branch `cv5`, not pushed; awaiting the Codex review)
+
+**Files:** new `insight/stage_wrapper.js` (GE's, byte-identical, SHA-256 pinned in a test), `insight/philips_cv/index.js`
+(the caller: switch, `DRY_RUN`), `insight/philips_cv/stage.js` (run_stage, summaries, warnings, `rehearse_stage`),
+`test/stage.test.js`; changed `load.js` (`extract_step` split out of `run_apply`, which keeps its behaviour;
+`plan_batches` reports what it leaves; `final_watermark`: no candidate → the top listed id; `reconcile_step` /
+`run_reconcile` and the `philips_cv_reconcile` row), `derive.js` (derive's `watermark_id` = the extract watermark on
+success, Q52), `cli.js` (`stage --rehearse`; `reconcile --apply` = `run_reconcile`, all systems), root `index.js`
+(the GE-shaped hook, `PHILIPS_CV` only, before the log flush), README.
+
+**Tests** (`node --test insight/philips_cv/test/`, Node 16, no DB): 96 (27 new in `stage.test.js`: checksum, isolation,
+switch values, `DRY_RUN`, off in a fresh process loads nothing, the wrapper paths (lock, preflight, failed step,
+deadline, never rejects), run_stage (lock order, reconcile due / force / off, failure stops, `locked`), Q52's
+predicate, the extract core's failure record, reconcile done / partial / failure, derive's watermark, PHI through the
+real Philips logger, the rehearsal (catch-up, failures incl. an aborted transaction, not caught up, verify fail,
+others changed), the root hook's place); `node --test processing/ jobs/` 12 files PASS. **Mutations: 12 of 14
+killed**; one equivalent (removed by simplifying `final_watermark`); "pending never cleared" (CV-3's SQL text) is
+killed by the PG rehearsal below, where `watermarks_equal` needs pending empty.
+
+**Local PG14 rehearsal** (`~/philips_cv_evidence/cv12/cv5/rehearse5.sh` → `rehearse5.log`, a copy `ir_cv5` of the
+CV-2/CV-3 masked cluster; the real caller → wrapper → stage via `stage_run.js`):
+
+| Check | Result |
+|---|---|
+| replay = incremental | from zero: one unbounded `--apply` + `derive --apply` vs `--apply --batches 1` + one-batch stage runs with run 2 killed at a 150 ms deadline: **identical** fingerprints of facts (incl. source), spans, exports, days, daily, codes (22,170 facts) |
+| deadline | ERROR, connection killed, rolled back; the next run resumed; 0 sessions, 0 advisory locks left |
+| no new rows | ~170 ms; nothing changes; INFO; watermarks equal |
+| late commits below the watermark | a row into an extracted group + a whole group, ids below it: invisible to the regular path; the next UTC date's reconciliation: differ 2, repaired 2, left 0; verify and verify-derive PASS |
+| locks from other sessions | `insight_philips_cv` held → INFO skip; `philips_cv_backfill` held → WARN summary `backfill_lock` |
+| `stage --rehearse` | PASS with a new 300-row group (catch-up, forced reconcile, no rows; pending = full; verify-derive; verify of the touched system; others unchanged); data and job state unchanged after; the live stage then took the group |
+| `reconcile --apply` | records `done_on` |
+| `DRY_RUN=1` + switch on | `{ skipped: "dry_run" }`, no event, no connection |
+
+**Hook harness** (DB-free, `~/philips_cv_evidence/cv12/cv5/hook/hook_compare.sh` → `hook_compare.log`; DEV's `index.js`
+vs the hooked one): switch unset / `false` / `TRUE` / `1`, and on + `DRY_RUN`: the only difference is the caller's
+`require` (only `insight/philips_cv/index.js` loads); every ingest call, event, the order and `process.exit()`
+identical. On: the stage runs after 3/3 systems, before `dbInsertLogEvents`; only its event is added. A throwing
+stage, a failed require, a throwing logger: the flush and exit still happen; no handle left, no unhandled rejection.
+`PHILIPS_CT`: identical in every case.
+
+**Next:** one Codex round (`REVIEW-CV5-HANDOFF.md`). The branch stays off `DEV` until your step-5 promotion (Q58).

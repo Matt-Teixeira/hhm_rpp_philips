@@ -140,7 +140,18 @@ function plan_batches(listed, totals, exports, watermark, { batch_rows = BATCH_R
     const wm = rest.length ? Math.min(...rest.map((c) => c.min_id)) - 1 : top;
     batches.push({ groups, rows, watermark: Math.max(watermark, wm) });
   }
-  return { batches, candidates: cands.length, unchanged, top };
+  // candidates no planned batch takes (CV-5: one batch per run; the next runs take the rest)
+  const left = cands.slice(i);
+  return { batches, candidates: cands.length, unchanged, top, left_groups: left.length, left_rows: left.reduce((s, c) => s + c.n, 0) };
+}
+
+// The watermark after a run's batches (plan §10.4 step 2). With no candidate at all (every listed group already
+// accounted for), it moves to the top listed id, as a batch that leaves nothing behind would. A one-system run
+// and a reconciliation re-read never move the shared watermark.
+function final_watermark(plan, W, last_batch_watermark, { system = null, override = false } = {}) {
+  if (system || override) return W;
+  if (!plan.candidates) return Math.max(W, plan.top);
+  return last_batch_watermark;
 }
 
 // ---------------------------------------------------------------- stores
@@ -442,49 +453,121 @@ async function run_meta(c, systems, { write }) {
 }
 
 // ---------------------------------------------------------------- apply
+// Lock-free core (the caller holds both locks: run_apply / run_reconcile, or CV-5's stage, plan §10.3).
 // From the watermark: plan, then one transaction per batch; then the software-version facts.
+// groups_override (reconcile): re-read exactly these groups; the watermark doesn't move. max_batches bounds
+// both paths (the stage: 1). stats.error is e.message only: never a PG error's detail / query (plan §10.7).
+async function extract_step(conn, { run_id, started_at = new Date(), system = null, max_batches = null, log = () => {}, groups_override = null }) {
+  const job = await read_job(conn);
+  const W = job ? Number(job.watermark_id) : 0;
+  const stats = new_stats("apply");
+  let plan;
+  if (groups_override) {
+    plan = plan_batches(groups_override.map((x) => ({ ...x, max_id: 0 })), await totals_of(conn, groups_override), new Map(), W, { max_batches });
+    for (const b of plan.batches) b.watermark = W;
+  } else {
+    const listed = await conn.any(LIST_SQL, [W, system]);
+    const keys = listed.map((x) => ({ system_id: x.system_id, g: x.g }));
+    const totals = await totals_of(conn, listed);
+    const exp = await db_store(conn).exports(keys);
+    plan = plan_batches(listed, totals, exp, W, { max_batches });
+    if (system) for (const b of plan.batches) b.watermark = W; // a one-system run never moves the shared watermark
+    log(`plan: watermark ${W}; ${listed.length} groups listed, ${plan.candidates} new or changed, ${plan.unchanged} unchanged; ${plan.batches.length} batches`);
+  }
+  let watermark = W;
+  const systems_done = new Set();
+  try {
+    for (const b of plan.batches) {
+      const next = JSON.parse(JSON.stringify(stats));
+      await conn.tx(async (t) => {
+        await process_batch(t, db_store(t), b.groups, { stats: next, log });
+        next.batches++;
+        await write_job(t, { watermark_id: b.watermark, run_id, started_at, status: "ok", stats: next });
+      });
+      Object.assign(stats, next);
+      watermark = b.watermark;
+      for (const g of b.groups) systems_done.add(g.system_id);
+    }
+    watermark = final_watermark(plan, W, watermark, { system, override: !!groups_override });
+    const systems = (await conn.any("SELECT DISTINCT system_id FROM insight.philips_cv_exports ORDER BY 1")).map((r) => r.system_id);
+    const meta = await conn.tx((t) => run_meta(t, system ? systems.filter((s) => s === system) : systems, { write: true }));
+    stats.meta = { rows: meta.rows, inserted: meta.facts.length, skipped: meta.skipped };
+    await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "ok", stats }));
+  } catch (e) {
+    stats.error = e.message;
+    await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "error", stats })).catch(() => {});
+    throw e;
+  }
+  return { watermark_before: W, watermark, stats, behind_groups: plan.left_groups, behind_rows: plan.left_rows, systems: [...systems_done].sort() };
+}
+
+// The manual --apply: both locks, the apply preflight, then the core.
 async function run_apply(db, { run_id, system = null, max_batches = null, log = () => {}, groups_override = null }) {
   const started_at = new Date();
   return with_locks(db, async (conn) => {
     const pre = await preflight(conn, { mode: "apply" });
-    const job = await read_job(conn);
-    const W = job ? Number(job.watermark_id) : 0;
-    const stats = new_stats("apply");
-    let plan;
-    if (groups_override) {
-      // reconcile: re-read exactly these groups; the watermark doesn't move
-      plan = { batches: plan_batches(groups_override.map((x) => ({ ...x, max_id: 0 })), await totals_of(conn, groups_override), new Map(), W).batches.map((b) => ({ ...b, watermark: W })) };
-    } else {
-      const listed = await conn.any(LIST_SQL, [W, system]);
-      const keys = listed.map((x) => ({ system_id: x.system_id, g: x.g }));
-      const totals = await totals_of(conn, listed);
-      const exp = await db_store(conn).exports(keys);
-      plan = plan_batches(listed, totals, exp, W, { max_batches });
-      if (system) for (const b of plan.batches) b.watermark = W; // a one-system run never moves the shared watermark
-      log(`plan: watermark ${W}; ${listed.length} groups listed, ${plan.candidates} new or changed, ${plan.unchanged} unchanged; ${plan.batches.length} batches`);
+    const r = await extract_step(conn, { run_id, started_at, system, max_batches, log, groups_override });
+    return { preflight: pre, watermark_before: r.watermark_before, watermark: r.watermark, stats: r.stats };
+  });
+}
+
+// ---------------------------------------------------------------- daily reconciliation (Q34, plan §10.5, Q51)
+// Its own job_state row: last_run_stats = { done_on: 'YYYY-MM-DD' (the last UTC date with nothing left to repair),
+// groups, differ, repaired, left }. Written by the stage and by `cli.js reconcile --apply`, under both locks.
+const RECONCILE_JOB = "philips_cv_reconcile";
+const utc_day = (d) => new Date(d).toISOString().slice(0, 10);
+
+async function read_reconcile(c) {
+  return c.oneOrNone("SELECT last_run_status, last_run_stats FROM insight.job_state WHERE job_name = $1", [RECONCILE_JOB]);
+}
+// Due unless a run of the same UTC date left nothing to repair.
+const reconcile_is_due = (row, today) => !(row && row.last_run_stats && row.last_run_stats.done_on === today);
+async function reconcile_due(c, today) { return reconcile_is_due(await read_reconcile(c), today); }
+
+async function write_reconcile(c, { run_id, started_at, status, stats }) {
+  await c.none(`INSERT INTO insight.job_state (job_name, watermark_id, last_run_id, last_run_started_at, last_run_finished_at, last_run_status, last_run_stats, updated_at)
+                VALUES ($1, 0, $2, $3, now(), $4, $5::jsonb, now())
+                ON CONFLICT (job_name) DO UPDATE SET last_run_id = EXCLUDED.last_run_id, last_run_started_at = EXCLUDED.last_run_started_at,
+                  last_run_finished_at = now(), last_run_status = EXCLUDED.last_run_status, last_run_stats = EXCLUDED.last_run_stats, updated_at = now()`,
+  [RECONCILE_JOB, run_id, started_at, status, JSON.stringify(stats)]);
+}
+
+// Lock-free core: compare every group on the attached months with its exports row; re-read at most max_batches
+// batches of the differing ones; done for the UTC date of `now` only when none is left.
+async function reconcile_step(conn, { run_id, started_at = new Date(), now = new Date(), max_batches = null, log = () => {},
+  plan_fn = reconcile_plan, apply_fn = extract_step } = {}) {
+  const today = utc_day(now);
+  const prev = await read_reconcile(conn);
+  const prev_done = prev && prev.last_run_stats ? prev.last_run_stats.done_on || null : null;
+  const stats = { done_on: prev_done, groups: 0, differ: 0, repaired: 0, left: 0 };
+  try {
+    const plan = await plan_fn(conn);
+    stats.groups = plan.groups;
+    stats.differ = plan.differ.length;
+    let left = plan.differ.length;
+    if (plan.differ.length) {
+      const r = await apply_fn(conn, { run_id, started_at, max_batches, log, groups_override: plan.differ });
+      left = r.behind_groups;
+      stats.repaired = plan.differ.length - left;
+      stats.systems = r.systems;
     }
-    let watermark = W;
-    try {
-      for (const b of plan.batches) {
-        const next = JSON.parse(JSON.stringify(stats));
-        await conn.tx(async (t) => {
-          await process_batch(t, db_store(t), b.groups, { stats: next, log });
-          next.batches++;
-          await write_job(t, { watermark_id: b.watermark, run_id, started_at, status: "ok", stats: next });
-        });
-        Object.assign(stats, next);
-        watermark = b.watermark;
-      }
-      const systems = (await conn.any("SELECT DISTINCT system_id FROM insight.philips_cv_exports ORDER BY 1")).map((r) => r.system_id);
-      const meta = await conn.tx((t) => run_meta(t, system ? systems.filter((s) => s === system) : systems, { write: true }));
-      stats.meta = { rows: meta.rows, inserted: meta.facts.length, skipped: meta.skipped };
-      await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "ok", stats }));
-    } catch (e) {
-      stats.error = e.message;
-      await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "error", stats })).catch(() => {});
-      throw e;
-    }
-    return { preflight: pre, watermark_before: W, watermark, stats };
+    stats.left = left;
+    if (!left) stats.done_on = today;
+    await conn.tx((t) => write_reconcile(t, { run_id, started_at, status: "ok", stats }));
+    return { ...stats, today };
+  } catch (e) {
+    await conn.tx((t) => write_reconcile(t, { run_id, started_at, status: "error", stats: { ...stats, error: e.message } })).catch(() => {});
+    throw e;
+  }
+}
+
+// The manual `reconcile --apply`: both locks, the apply preflight, every differing group (no batch limit).
+async function run_reconcile(db, { run_id, log = () => {} }) {
+  const started_at = new Date();
+  return with_locks(db, async (conn) => {
+    const pre = await preflight(conn, { mode: "apply" });
+    const r = await reconcile_step(conn, { run_id, started_at, now: started_at, max_batches: null, log });
+    return { preflight: pre, ...r };
   });
 }
 
@@ -535,7 +618,8 @@ async function run_dry(c, { from, to, system = null, log = () => {} }) {
 }
 
 module.exports = {
-  run_apply, run_dry, reconcile_plan, process_batch, plan_batches, attached_ranges, is_attached, preflight, catalog_diff, read_job, write_job,
+  run_apply, extract_step, final_watermark, run_dry, reconcile_plan, process_batch, plan_batches, attached_ranges, is_attached, preflight, catalog_diff, read_job, write_job,
   db_store, mem_store, meta_facts, run_meta, new_stats, with_locks, gkey,
-  JOB, LOCK_KEY, BACKFILL_LOCK, BATCH_ROWS, MIN_SCHEMA_VERSION, LIST_SQL, LIST_RANGE_SQL, TOTALS_SQL, LIGHT_SQL, DAY_ROWS_SQL, ATTACHED_SQL, META_SQL, ALL_GROUPS_SQL, FACT_CS,
+  reconcile_step, run_reconcile, reconcile_due, reconcile_is_due, read_reconcile, write_reconcile, utc_day,
+  JOB, LOCK_KEY, BACKFILL_LOCK, RECONCILE_JOB, BATCH_ROWS, MIN_SCHEMA_VERSION, LIST_SQL, LIST_RANGE_SQL, TOTALS_SQL, LIGHT_SQL, DAY_ROWS_SQL, ATTACHED_SQL, META_SQL, ALL_GROUPS_SQL, FACT_CS,
 };

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 "use strict";
-// Manual Philips CV extract commands (PLAN-PHILIPS-CV-INSIGHTS.md §8.4, §8.5). No stage hook until CV-5.
+// Manual Philips CV extract commands (PLAN-PHILIPS-CV-INSIGHTS.md §8.4, §8.5). The live stage (CV-5, §10) runs from the PHILIPS_CV job via ./index.js; here: the manual commands and its rehearsal.
 //   node insight/philips_cv/cli.js [--dry-run] [--from YYYY-MM-DD --to YYYY-MM-DD] [--system S]
 //       DEFAULT. READ-ONLY. Extracts the export groups captured in [from, to) (default: the previous
 //       calendar month, UTC) in memory, as if nothing were extracted, and compares every (system, metric,
@@ -14,7 +14,12 @@
 //       READ-ONLY. Stored facts and day statuses against the independent SQL.
 //   node insight/philips_cv/cli.js reconcile [--apply] [--system S]
 //       READ-ONLY without --apply: the groups of the attached months whose source (rows, max id) differs
-//       from their exports row (Q34). With --apply (confirmation as above): re-reads them.
+//       from their exports row (Q34). With --apply (confirmation as above, all systems): re-reads them and
+//       records the UTC date in job_state 'philips_cv_reconcile' when none is left (plan §10.5).
+//   node insight/philips_cv/cli.js stage --rehearse
+//       CV-5 (§10.8). As insight_writer, asks for the database name. The stage as the PHILIPS_CV job would run
+//       it (one batch a run, until caught up; a forced reconciliation; a run with no new rows), in ONE
+//       REPEATABLE READ transaction that is rolled back, with the checks on the uncommitted state.
 //   node insight/philips_cv/cli.js derive [--apply [--full]]
 //       CV-3 (§9). As insight_writer. Without --apply: a rehearsal in ONE transaction that is rolled back
 //       (full rebuild twice, the pending-days path, verify-derive on the uncommitted rows); asks for the
@@ -37,21 +42,24 @@ function prev_month(now = new Date()) {
 }
 
 function args(argv, now = new Date()) {
-  const a = { cmd: "dry-run", apply: false, full: false, system: null, batches: null, from: null, to: null };
+  const a = { cmd: "dry-run", apply: false, full: false, rehearse: false, system: null, batches: null, from: null, to: null };
   let i = 0;
-  if (["verify", "reconcile", "derive", "verify-derive"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
+  if (["verify", "reconcile", "derive", "verify-derive", "stage"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
   const val = (k) => { const v = argv[++i]; if (v === undefined) throw new Error(`${k} needs a value`); return v; };
   for (; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--dry-run") { if (a.cmd !== "dry-run") throw new Error("--dry-run is the default command only"); }
     else if (k === "--apply") a.apply = true;
     else if (k === "--full") a.full = true;
+    else if (k === "--rehearse") a.rehearse = true;
     else if (k === "--system") { a.system = val(k); if (!/^[A-Z0-9_]+$/.test(a.system)) throw new Error("--system needs a system id"); }
     else if (k === "--batches") { const v = val(k); if (!/^[1-9]\d*$/.test(v)) throw new Error("--batches needs a positive integer"); a.batches = Number(v); }
     else if (k === "--from") { a.from = val(k); if (!DAY.test(a.from)) throw new Error("--from needs YYYY-MM-DD"); }
     else if (k === "--to") { a.to = val(k); if (!DAY.test(a.to)) throw new Error("--to needs YYYY-MM-DD"); }
     else throw new Error(`unknown argument ${k}`);
   }
+  if (a.cmd === "stage" && (argv.length !== 2 || !a.rehearse)) throw new Error("stage takes exactly --rehearse (the live stage runs only from the PHILIPS_CV job)");
+  if (a.rehearse && a.cmd !== "stage") throw new Error("--rehearse is only for stage");
   if (a.full && a.cmd !== "derive") throw new Error("--full is only for derive");
   if (a.cmd === "derive" && (a.system || a.batches || a.from || a.to)) throw new Error("derive takes only --apply and --full");
   if (a.cmd === "derive" && a.full && !a.apply) throw new Error("--full needs --apply (the rehearsal always rebuilds in full)");
@@ -60,6 +68,7 @@ function args(argv, now = new Date()) {
   if (argv.includes("--dry-run") && a.apply) throw new Error("--dry-run and --apply exclude each other");
   if (a.cmd === "verify" && (a.apply || a.batches || a.from || a.to)) throw new Error("verify takes only --system");
   if (a.cmd === "reconcile" && (a.batches || a.from || a.to)) throw new Error("reconcile takes only --apply and --system");
+  if (a.cmd === "reconcile" && a.apply && a.system) throw new Error("reconcile --apply works on every system (it records the day, plan §10.5)");
   if (a.cmd === "apply" && (a.from || a.to)) throw new Error("--apply works from the watermark: no --from / --to");
   if (a.cmd === "dry-run") {
     if (a.batches) throw new Error("--batches is only for --apply");
@@ -173,6 +182,16 @@ async function main() {
       }
       return;
     }
+    if (a.cmd === "stage") {
+      const { rehearse_stage } = require("./stage");
+      await confirm(db, { what: "STAGE", apply: false });
+      const r = await rehearse_stage(db, { log: (s) => console.log(s) });
+      print(r);
+      if (r.skipped) { process.exitCode = 1; return; }
+      console.log(`stage rehearsal (rolled back): ${r.ok ? "PASS" : "FAIL"}`);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
     if (a.cmd === "reconcile" && !a.apply) {
       await assert_read_only(db);
       const r = await db.task((c) => load.reconcile_plan(c, { system: a.system }));
@@ -183,9 +202,7 @@ async function main() {
     const run_id = crypto.randomUUID();
     let r;
     if (a.cmd === "reconcile") {
-      const plan = await db.task((c) => load.reconcile_plan(c, { system: a.system }));
-      console.log(`reconcile: ${plan.differ.length} groups differ from their exports row`);
-      r = plan.differ.length ? await load.run_apply(db, { run_id, groups_override: plan.differ, log: (s) => console.log(s) }) : { nothing: true };
+      r = await load.run_reconcile(db, { run_id, log: (s) => console.log(s) });
     } else {
       r = await load.run_apply(db, { run_id, system: a.system, max_batches: a.batches, log: (s) => console.log(s) });
     }

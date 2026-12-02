@@ -102,6 +102,22 @@ const onBoot = async () => {
       await determineManufacturer(job_id, system, run_log);
     }
 
+    // Philips CV insight stage (PLAN-PHILIPS-CV-INSIGHTS.md §10): runs after every
+    // system's ingest has finished; off unless INSIGHT_PHILIPS_CV_ENABLED=true (and
+    // never under DRY_RUN); logs to run_log and never fails the run.
+    if (shell_value[0] === "PHILIPS_CV") {
+      try {
+        const { run_philips_cv_insight } = require("./insight/philips_cv");
+        await run_philips_cv_insight(run_log, addLogEvent);
+      } catch (error) {
+        try {
+          await addLogEvent(E, run_log, "run_philips_cv_insight", cat, null, error);
+        } catch (_) {
+          // the run log below must still be written
+        }
+      }
+    }
+
     await dbInsertLogEvents(pgp, run_log);
     await writeLogEvents(run_log);
 

@@ -1,7 +1,7 @@
-# Philips CV insight extract and derive (CV-2, CV-3)
+# Philips CV insight extract, derive and stage (CV-2, CV-3, CV-5)
 
-Design: `PLAN-PHILIPS-CV-INSIGHTS.md` §8.4–§8.6 (counting rule Q36–Q38), §9 (derive, Q40–Q46). Schema: `hhm_rpp_ge` migration 010.
-No stage hook: nothing in the `PHILIPS_CV` job loads this folder until CV-5.
+Design: `PLAN-PHILIPS-CV-INSIGHTS.md` §8.4–§8.6 (counting rule Q36–Q38), §9 (derive, Q40–Q46), §10 (stage, Q47–Q58). Schema: `hhm_rpp_ge` migration 010.
+The `PHILIPS_CV` job calls `index.js` after its system loop; it is off (loads nothing) unless `INSIGHT_PHILIPS_CV_ENABLED=true`, and never runs under `DRY_RUN`.
 
 | File | What |
 |---|---|
@@ -9,6 +9,8 @@ No stage hook: nothing in the `PHILIPS_CV` job loads this folder until CV-5.
 | `labels_reviewed.js`, `verify_lists.js` | Generated from `PLAN-PHILIPS-CV-INSIGHTS-CODES.md` by `tools/build_labels.js`, `tools/build_verify_lists.js` |
 | `procedure_allow.js`, `mask.js` | From `cv2a/` as agreed (Q23 allow-list; the template mask) |
 | `identity.js` | `norm`, `event_hash`, memo reports (pure) |
+| `index.js` | The thin caller of the CV-5 stage (switch, `DRY_RUN`, the vendored `../stage_wrapper.js`) |
+| `stage.js` | CV-5: reconcile (daily) → extract (one batch) → derive, summaries, `stage --rehearse` |
 | `count.js` | Stretches, views, statuses, counts, occurrences (pure) |
 | `extract.js` | A group's spans and skips; a system-day's facts; the fact diff (pure) |
 | `load.js` | Batches and watermark, exports / spans, rebuild per day, frozen days, locks, sw_version, dry run |
