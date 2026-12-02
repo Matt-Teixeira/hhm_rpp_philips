@@ -1066,7 +1066,16 @@ That repo's prod `.env` has no `INSIGHT_*` lines (cutover README). You add `INSI
    effect seen between two new-parser exports too), except **one uncoded backfill/old row that differs only
    in `message`**: the only possible parser-made duplicate, ≤ 1 fact in 5 months. **ACCEPTED as met by you 2026-12-02.** Unit-test
    part: the compatibility fixtures (§8.11). It does not explain November's 381 `resolved` seconds (only 18
-   nested old/new pair-seconds); those come from elsewhere (open, < 0.1%).
+   nested old/new pair-seconds).
+   **November's 381 `resolved` seconds explained (2026-12-02, `sql/90`–`91`, generated from `VERIFY_SQL`'s own
+   CTEs; reproduces 381 exactly):** **345 are the repeated 01:00 hour of 2026-11-01, when US daylight time
+   ended** (9 systems): the device clock goes 01:59 → 01:00, so one export holds two stretches over that hour,
+   and a second with rows in only one of them is a nested (empty) view → `resolved`, counted once = right.
+   The other 36: 5 system-days, one hour each (clock steps). 378 of 381 are empty views (no count effect);
+   3 are partial copies (≤ 3 rows possibly undercounted). All in old-parser exports. Why only November: the
+   other months have no fall-back hour. **Known and accepted by design** (device wall clock is the time
+   axis, so the fall-back day has 25 hours); recurs each first Sunday of November (next 2027-11-07); the
+   spring change skips an hour and creates no overlap. No code change.
 
 ### 8.8 Questions (Q25–Q31) — AGREED 2026-11-30
 
