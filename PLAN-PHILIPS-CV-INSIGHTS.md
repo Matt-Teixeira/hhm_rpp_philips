@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-02):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15), on track; the 5 clean days run to ~2026-12-05 14:03 UTC. Backfill done (§7.16). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed (`dfd5dea`, §8.2), pulled on prod, not applied; both grants done. CV-2 (§8.11–§8.12) and CV-3 (§9) built, reviewed, on DEV; extract guard `c2b90ed` (§7.15). **Dry runs on prod: all five attached months PASS and ACCEPTED; old/new parser check ACCEPTED (§8.7).** **CV-5 design in §10 (Codex draft checked and simplified, §10.1); Q47–Q58 await your answers; build nothing until agreed.** After the gate: you apply 010, promote and pull Philips, then the first `--apply`, verify per system, derive (`~/philips_cv_evidence/PROD-STEPS-010-CV2.md` steps 3, 5, 7–12).
+**Next (2026-12-02):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15), on track; the 5 clean days run to ~2026-12-05 14:03 UTC. Backfill done (§7.16). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed (`dfd5dea`, §8.2), pulled on prod, not applied; both grants done. CV-2 (§8.11–§8.12) and CV-3 (§9) built, reviewed, on DEV; extract guard `c2b90ed` (§7.15). **Dry runs on prod: all five attached months PASS and ACCEPTED; old/new parser check ACCEPTED (§8.7).** **CV-5 design in §10: Q47–Q58 AGREED 2026-12-02; next the build on a local branch `cv5`, kept off `DEV` until your step-5 promotion (Q58).** After the gate: you apply 010, promote and pull Philips, then the first `--apply`, verify per system, derive (`~/philips_cv_evidence/PROD-STEPS-010-CV2.md` steps 3, 5, 7–12).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -1406,7 +1406,7 @@ every system's last day `partial`.
 
 ---
 
-## 10. CV-5: the stage — design (drafted 2026-12-02; Q47–Q58 NOT AGREED; nothing built)
+## 10. CV-5: the stage — design (drafted 2026-12-02; Q47–Q58 AGREED 2026-12-02: the recommendation in each)
 
 **What CV-5 is** (§4): a stage at the end of the `PHILIPS_CV` job that keeps the facts, daily and codes current:
 **extract → derive** in one run, with §9's pending protocol (Q46), behind `INSIGHT_PHILIPS_CV_ENABLED` (off by
@@ -1638,7 +1638,7 @@ CLI (`--apply`, `derive --apply`) can carry on under the same locks.
 
 ### 10.10 Order (Q58)
 
-1. **Now:** your answers to Q47–Q58. Nothing is built before that.
+1. ~~Your answers to Q47–Q58~~ **AGREED 2026-12-02** (the recommendation in each).
 2. **Build, local branch `cv5`, not pushed:** vendored wrapper + checksum test; `extract_step` split (manual
    behaviour unchanged, its tests still green); `stage.js` (reconcile / extract / derive / state, summaries,
    warnings, `stage --rehearse`); `index.js` caller; the derive watermark line; the root hook; tests (stage,
@@ -1653,7 +1653,7 @@ CLI (`--apply`, `derive --apply`) can carry on under the same locks.
    the timings → you add `INSIGHT_PHILIPS_CV_ENABLED=true` → the five days → close-out against §10.9.
    `sudo -iu prod` is its own step.
 
-### 10.11 Questions (Q47–Q58; recommendation first; awaiting your answers)
+### 10.11 Questions (Q47–Q58) — AGREED 2026-12-02 (you accepted the recommendation in each)
 
 - **Q47 Scope and phase order.** **Recommended:** CV-5 = extract → derive, built now and enabled after the first
   manual applies. That moves it before CV-4 in §4. CV-4's findings join the stage later with their own design,
