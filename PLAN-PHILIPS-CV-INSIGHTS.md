@@ -717,6 +717,9 @@ You promoted `bda000d` (`DEV` → `STAGING` → `PROD`) and pulled at **14:03:15
   `Power-On Hours:`. One system's weekly export always does that: the same error on 11-03, 11-09 and
   11-23 under the old code. It runs after the rows are stored and the pointer moved, so nothing is
   lost. **Fix later:** a one-line guard (`if (!data.length) return;`), with the next deploy.
+  **Built 2026-12-02:** the guard, plus `processing/date_processing/phil_cv/__tests__/extract_memo_data.test.js`
+  (no match → no insert, no ERROR; matches → one insert; insert failure still ERROR). Removing the guard
+  reproduces the prod error in the test. Ships with PROD-STEPS step 5 (Philips promote/pull after the gate).
 - **From 2026-12-01 00:00 UTC:** insert errors from the missing December partition are expected (not
   ours; for you to pass to the odd-jobs owner). Each is an ERROR, the system stops and its pointer
   stays, so nothing is lost. They are reported as partition errors, and the 5 clean days count from

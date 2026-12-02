@@ -57,6 +57,9 @@ async function extract(job_id, memo_data, run_log) {
 
     // ** Begin Persist
 
+    // No software-version / power-on memo in this file: nothing to insert (pgp throws on an empty array).
+    if (!data.length) return;
+
     const query = pgp.helpers.insert(
       data,
       pg_cs.meta_data.logfile_event_history_metadata
