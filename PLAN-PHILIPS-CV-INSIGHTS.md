@@ -2042,3 +2042,14 @@ No P1. All findings accepted and fixed (uncommitted at writing):
 
 **After the fixes:** prod equality was re-run, with 0 differences on every check, and the local rehearsal passed
 (`rehearse2.log`; the unknown field is now left out). Suites pass: m008 2, m009 7, m010 8, m011 8, sqlscan 20.
+
+### 11.9 011 on prod; the first real build (2026-12-11)
+
+- **011 applied by you** (`hhm_rpp_ge` `60db682`, promoted to staging and prod). Read-only check: schema version
+  11 (`git_commit` 60db682), the five views, 0 hex values in any dim or value, 0 NULL tube dims.
+- **Page:** `reports` `1e27f6d`, built from the real views, without the inline switch:
+  `sme_reports/out/Avante-Philips-CV-Insights-Internal-2026-12-11.html`, 1.83 MB (load 3.9 s, build 1.3 s).
+  Scanned: no hash, e-mail or IP (the three address-shaped strings are software versions).
+- **`verify.js`** on the real views: 0 differences in 4,951 comparisons; `--probe` caught 20 of 20 planted errors.
+- **Left:** your review (Q67: the fleet view, then the busiest system, a biplane, and the one with the most no-data
+  days). `PHILIPS_CV_INLINE_VIEWS` is dev-only and now unused; remove it in the next page change.
