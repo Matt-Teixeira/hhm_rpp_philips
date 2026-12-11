@@ -1761,3 +1761,284 @@ before; `PHILIPS_CT` identical).
 
 **Next:** commit the fixes on `cv5` (I ask); `cv5` reaches `DEV` only after your step-5 promotion (Q58); then the
 prod rehearsal / enablement runbook (§10.10 step 5), after the gate and steps 3, 5, 7–12.
+
+---
+
+## 11. CV-6: the viewer — design (drafted 2026-12-11; Q59–Q67 AGREED 2026-12-11: the recommendation in each)
+
+**What CV-6 is** (§2 item 9, §4): an internal page, "Philips CV Insights — Internal", in `sme_reports`, built
+like GE CV-6 (`hhm_rpp_ge` PLAN-CV §13, on prod since 2026-11-18, commit `20fbb9b` in the reports repo). It
+needs the `api.philips_cv_*` views that Q25 left to this phase. That means one migration in `hhm_rpp_ge`, unlike
+GE CV-6, which needed none. Nothing here changes what the `PHILIPS_CV` job or its stage writes.
+
+### 11.1 Evidence (read-only, prod, 2026-12-11; data as of the extract watermark 2026-12-07 14:45 UTC)
+
+Read through `q.js`. Scripts and outputs are in the session scratchpad `cv6/` (`m0`–`m6`, `t_*`). They print
+counts, keys and timings only.
+
+**The fleet:**
+
+| Group | Systems |
+|---|---|
+| Philips CV/IR in inventory (`public.systems`) | 161 |
+| Configured (`config.log` `EventLog.txe` + `config.acquisition`) | 76 |
+| Polled (`process_log = true`) | 38 |
+| With facts | 38 (7 of them no longer polled; 7 polled systems have no facts) |
+| Last device day within 7 days of the newest data day | 21 (17 older; 24 within 30 days) |
+
+Every system with facts is in one of these groups, so the page can show the full gap from inventory to reporting.
+
+**Size:**
+- `philips_cv_daily` holds 315,515 rows over 38 systems, 2026-05-01 → 2026-12-07; the largest system has 17,646.
+- Two metrics dominate:
+  - `pcv.event`: 228,211 rows over 381 codes;
+  - `pcv.tube_counter`: 23,313 rows over 456 dims, on 21 systems.
+- Every other metric has ≤ 13,137 rows and ≤ 246 dims (`pcv.error`).
+
+**Codes:** 757 codes, 272 of them with a reviewed label. The rest are fail-closed `<group> code <n>` (Q35).
+Labels are ≤ 70 characters, 23.5 k characters in all. 12 viewer groups, plus `os` and `other`.
+
+**Coverage** (`COVERAGE_SQL`, all history), with the share of seconds counted `exact`:
+
+| State | System-days | Systems |
+|---|---|---|
+| full | 4,254 | 38 |
+| partial | 108 | 38 |
+| no_data | 105 | 5 |
+
+Not exact: 27,353 of 5.56 M counted seconds (0.49%; July's 92-day overlap is most of it, §8.7).
+
+**Inventory** (systems / distinct values):
+- `sw_version`: 37 / 37;
+- `tube_type`: 21 / 21;
+- `tube_serial`: 21 / 23, at most 2 per system (biplane);
+- `generator_serial`: 10 / 11.
+
+**Speed:** each of the three derived queries over all systems takes ≈ 0.3 s, round trip included. That is under
+Q42's 1 s, so they can become plain views.
+
+**Page size (estimate, not built):**
+- dense per-day series for 38 systems × ~220 days × ~80 series (metrics, viewer groups, top codes): ~2–3 MB;
+- codes: ~0.1 MB.
+- Under the 10 MB limit; GE CV's page is under 1 MB for 2 systems.
+
+**What the data means for the page:**
+- **Most rows are Information** (97%, §1.4). A quiet Philips day still has thousands of rows. So, unlike GE CV,
+  a day with no facts is not the signal: coverage is (a `no_data` day is never drawn as zero).
+- **Exports are daily.** "Last data" is normally yesterday's device day.
+- **Times are the device wall clock** (Q45). There is no clock table.
+
+### 11.2 Design (proposed)
+
+1. **Migration 011 in `hhm_rpp_ge`** (Q60). New objects only:
+   - `api.philips_cv_daily_v`;
+   - `api.philips_cv_codes_v`;
+   - `api.philips_cv_capabilities_v`;
+   - `api.philips_cv_coverage_v`;
+   - `api.philips_cv_inventory_v`.
+
+   The last three are `derived_sql.js`'s queries as views. A test proves each view equals its query.
+
+   The runner's scope widens from `api.ge_c[tv]_*` to also accept `api.philips_cv_*`: `sqlscan.js` (the
+   write-scope check, lines ~154–191) and `catalog.js` `inScope`.
+
+   Not in 011:
+   - no `findings_v` until CV-4 (Q59);
+   - no summary view: the builder aggregates, avoiding GE CV's 0.8 s correlated summary.
+
+   The page reads as `avantehs_admin` in a read-only REPEATABLE READ session, as GE CV, so 011 has no grant.
+2. **`sme_reports/philips_cv/`**: `cli.js`, `data.js`, `model.js`, `render.js`, `philips_cv.client.js`,
+   `verify.js`, `tools/build_fixture.js`, `test/`; `dev/check_philips_cv.js`;
+   `npm run report:philips-cv` writes `out/Avante-Philips-CV-Insights-Internal-<date>.html`.
+   - It is built on the shared `insights/` module (`page.js`, `client_core.js`, `verify_core.js`; GE CV-6 Q1)
+     with **no change** to `insights/`, `ct/` or `cv/`. If a shared helper must change, GE CT and GE CV are
+     proven unchanged, as GE CV-6 Q1 did.
+   - Not emailed, not scheduled. "Internal" appears in the title, the header and the file name.
+3. **Reads:**
+   - the five views;
+   - identity and the fleet groups from `public.systems` / `sites` / `customers` and `config.acquisition` /
+     `config.log`, as GE CV.
+
+   Never `insight.*` or `log.*`. Every query has an ORDER BY.
+4. **Fleet view.**
+   - **Groups** (Q63): reporting, not reporting, polled without data, and the footer lists.
+   - **Columns:**
+     - system, model, site / customer;
+     - last device day, and that day's coverage;
+     - runs per covered day (30 d);
+     - errors per covered day (30 d);
+     - X-ray not possible (30 d);
+     - generator faults (30 d);
+     - remote link down (30 d);
+     - not-exact share (all history);
+     - clock.
+   - Plain sums from daily, divided by **covered** days, never calendar days.
+   - Ordered by errors per covered day, until findings exist.
+5. **System view.** A panel shows only when its capability exists.
+   - **Coverage strip** under every timeline: full / partial (hatched) / no data (grey, "no export covers
+     this day").
+   - **Use:** runs, exposure runs, fluoro starts per day, and the procedure mix (the allow-listed names, Q23).
+   - **Errors and warnings:** per day, stacked by viewer group; a top-10 + other code table per period, with the
+     full list behind a toggle. Information events (`pcv.event`) are shown by viewer group only (Q64).
+   - **X-ray not possible and user messages.**
+   - **Generator:** faults by kind, and tube counters (Q66).
+   - **Detector:** temperature, detector and ambient, as the daily min / max with no band (normal band: §5,
+     field service).
+   - **Mechanics:** collisions by axis. They are everyday use, not faults.
+   - **Connectivity and remote link:** counts, not rates.
+   - **IP-PC.**
+   - **Inventory:** tube type, software version (with history), and tube / generator change days (Q61).
+   - **Accuracy:** the seconds per status, with the note "split / edge counts are lower bounds" (Q36).
+6. **Period** 30 d / 90 d / 6 mo / all, default 90 d (GE). **Peaks clipped** with a full-scale toggle (GE CV Q8).
+7. **The clock** is K1's wording and lower bound (GE CV §13.2 item 8): "Times and days are the device's own
+   clock." A system whose newest device time is after the snapshot shows "clock ahead by at least N min".
+8. **Internal only.** All 17 `pcv.*` catalog rows are `customer_visible = false` (010). A customer version is
+   out of scope (Q62).
+
+### 11.3 PHI: why nothing private can reach the page
+
+- **The views read only `insight.philips_cv_*`** (and `metric_catalog`), which have **no text column from the
+  data**:
+  - labels are reviewed or `<group> code <n>` (Q35);
+  - dims come from closed vocabularies (`verify_derive` check C);
+  - procedure names are on the reviewed allow-list (Q23).
+- **011's tests assert, from the parsed SQL:**
+  - every view references only `insight.philips_cv_*` and `insight.metric_catalog`, never `log.*` or `public.*`;
+  - none selects `event_hash`, `source_id` or `source_capture_datetime`.
+- **Serial hashes don't leave `insight`** (Q61).
+- **`dev/check_philips_cv.js` scans the built page** for IP, host, path, e-mail, AE-title and serial / hash-shaped
+  tokens, and for any text field other than labels, names and the allow-listed procedures.
+
+### 11.4 Questions — AGREED 2026-12-11 (the recommendation in each)
+
+- **Q59. Viewer before CV-4 findings?** **Recommended:** yes. Show metrics, coverage, accuracy and inventory now,
+  without a findings panel or column. CV-4 later adds `api.philips_cv_findings_v` (its own migration) and the
+  panel, as GE CT added 008.
+  - Not chosen: wait for CV-4. Findings need replay and tuning, so no page for weeks, although the data is live.
+- **Q60. Migration number and scope.** **Recommended:** `011`, the next free number. No plan claims 011:
+  - GE MRI's viewer views aren't designed;
+  - Philips CT has no insight schema yet.
+
+  It contains the five views plus the runner scope change in the same commit, tested and rehearsed as 010.
+  - Not chosen: `sme_reports` reading `insight.*` directly. That breaks the "reports read only `api.*`" contract
+    (§3 Q6), and the PHI argument above.
+- **Q61. Tube / generator serials.** **Recommended:**
+  - `inventory_v` gives each serial a per-system ordinal (`tube 1`, `tube 2`, by first seen) with its first and
+    last day, never the hash;
+  - `tube_counter` dims show a unit ordinal (`unit 1`, by first seen). It is numbered separately from `tube <n>`:
+    the X-ray unit and the tube serial are different fields, and the page never pairs them (§11.7, review P3-6);
+  - the page shows "tube changed on <day>".
+  - Not chosen: passing the 10-hex hash through. It is a stable identifier of a physical serial, and the "mask
+    serials in anything written" rule applies to reports.
+- **Q62. Customer visibility.** **Recommended:** internal only, all `customer_visible = false`, as GE CV.
+- **Q63. Fleet groups.**
+  - **Recommended groups:**
+    - *Reporting:* data in the last 7 device days, counted from the snapshot's UTC day (21 today).
+    - *Not reporting:* has data, but none in 7 days (17). Shows "as of" its last day.
+    - *Polled, no data* (7): listed, with "polled, no export reached the DB since 2026-05-01".
+  - **Footer:** two collapsed lists:
+    - configured but not polled (38);
+    - Philips CV/IR in inventory but not configured (85).
+  - Not chosen: the reporting window counted from the newest data day. The snapshot is what the reader sees.
+- **Q64. Information events.** **Recommended:** `pcv.event` per day by viewer group, plus the period's top 10
+  codes in a table. There are no per-code series for the 381-code tail, which keeps the page at a few MB.
+  - Not chosen: per-code series for every code, roughly 228 k day-cells for `pcv.event` alone.
+- **Q65. Accuracy display.** **Recommended:**
+  - a per-system tile, "x % of counted seconds not exact (lower bounds: split / edge)";
+  - the coverage strip marks days with any non-exact second;
+  - counts are not adjusted.
+  - Not chosen: hiding the accuracy. The 92-day overlap month (Jul, 1.67%) would read as exact.
+- **Q66. Tube counters.** **Recommended:** a table per unit × counter, with the latest value and the increase
+  over the period, behind a toggle, and no chart. What the counters mean is a field-service question (§5).
+  - Not chosen: charting 456 dims.
+- **Q67. Review set.** **Recommended:** you review the fleet view and three systems: the busiest, a biplane, and
+  the one with the most `no_data` days. The fixture covers the same three.
+
+### 11.5 Exit criteria (as GE CV §13.4)
+
+- **011:**
+  - tests: exact objects; scope accepts `api.philips_cv_*` and still refuses `api.foo`; the views equal the
+    derived queries; the §11.3 assertions; 001–010 checksums unchanged;
+  - local PG14 rehearsal with `roundtrip`;
+  - Codex review closed;
+  - you apply it between :25 and :40.
+- **`dev/check_philips_cv.js`** (no DB; fixture taken from prod) passes everything GE's `check_cv.js` checks:
+  - the build is deterministic, also with inputs reversed;
+  - 0 page errors;
+  - nothing scrolls sideways at 390 px;
+  - "Internal" in the title, header and file name;
+  - capability hiding;
+  - markup stays text;
+  - `--as-of`;
+  - interaction.
+
+  It also runs the §11.3 token scan.
+- **A real build:** ≤ 10 MB; the dashboard and the slowest system × period in ≤ 2 s on the DEV VM.
+- **`philips_cv/verify.js`** (read-only, one snapshot) finds 0 differences against independent SQL:
+  - every fleet column, group and list;
+  - every series and period total;
+  - the code tables;
+  - coverage and accuracy;
+  - inventory ordinals;
+  - the clock bound.
+
+  A mutation probe plants one error per kind, and every one is caught.
+- **GE CT and GE CV pages unchanged** (`ct/test`, `cv/test`, and their `dev/check_*` pass).
+- **Your review**, with feedback recorded here.
+
+### 11.6 Order and checkpoints
+
+1. You answer Q59–Q67.
+2. Build 011: tests, rehearsal, Codex review, then you apply it.
+3. `data.js` / `model.js` / fixture.
+4. `verify.js` on prod.
+5. `render.js` / client / `check_philips_cv.js`.
+6. A real build, then Codex reviews (data-model, page).
+7. Your review.
+
+I ask before every commit, in either repo.
+
+011 is independent of the CV-5 five clean days: new views only, no table or stage change. It can be applied
+during them.
+
+### 11.7 011 built (2026-12-11, `hhm_rpp_ge`, uncommitted at writing; figures before the review fixes, §11.8)
+
+- **Files:** `migrations/011_philips_cv_viewer_views{,.down}.sql`; scope `api.philips_cv_*` in `lib/sqlscan.js`
+  (write targets and qualified calls), `lib/catalog.js` `inScope`, `run.js` messages; `test/m011.test.js`
+  (7 tests). Suites: m008 2, m009 7, m010 8, m011 7, sqlscan 20, all pass. Mutations: 11/11 killed (serial or
+  unit hash passing through, inventory rows in daily_v, a raw dim column, reading facts or `log.*`, the full-day
+  rule, scope off or too wide in either file).
+- **Views as built:** as §11.2, plus `inventory_v.ordinal`. `daily_v` leaves out `pcv.inventory`, so serials are
+  only in `inventory_v`, as ordinals. Tube-counter units are numbered on their own (`unit <n>`, by first seen),
+  not matched to `tube <n>`: the X-ray unit hash and the tube serial hash are different fields, and nothing
+  links them.
+- **Prod, read-only, view bodies run as queries (`~/philips_cv_evidence/cv6/` and the session scratchpad
+  `m011/`):** capabilities, coverage and inventory (non-value columns, and the tube_type / sw_version values)
+  equal `derived_sql.js` with 0 differences; `daily_v` equals the table without inventory, with tube dims
+  rewritten (24,054 rows, 24 units, all `unit <n>/<Counter>`); 0 hex values in any view. Each view 0.25–0.6 s
+  over all systems, ~0.3 s for one system.
+- **Local PG14 rehearsal** (`~/philips_cv_evidence/cv6/m011/rehearse.sh`, `rehearse.log`): up to 10, masked rows,
+  `roundtrip` (catalog identical), `up --apply` (+5, protected unchanged), views on the rows as intended
+  (ordinals, NULL for an unknown field, no_data / partial / full), `insight_writer` refused (no grant), `down`,
+  re-`up`. PASS.
+- **Prod steps:** `~/philips_cv_evidence/PROD-STEPS-011.md`.
+
+### 11.8 Review of 011 (2026-12-11; an independent Claude reviewer, given the code and the requirements only): closed
+
+No P1. All findings accepted and fixed (uncommitted at writing):
+- **P2-1, the tests didn't prove "view = derived query":** six SQL mutations left the suite green. The test now
+  pins each view's whole body, as checked on prod; any edit must be re-checked there and re-pinned. Mutations:
+  16/16 killed (the reviewer's six included).
+- **P3-2, pushdown:** coverage_v read the spans through a shared CTE, so a `system_id` filter couldn't reach the
+  index. It now reads the table directly in both places. daily_v's unit CTE still aggregates every system when
+  the page filters with `= ANY(...)`: about 24 k rows today, accepted.
+- **P3-3, fail closed:** a tube-counter dim that isn't `<10 hex>/<Counter>` now gives a NULL dim, and
+  inventory_v reads only its four fields. Before, a malformed dim would have passed the hash through. The writer's
+  `check_fact` prevents both today.
+- **P3-4, P3-5:** the view comments say coverage_v's `local_day` is a date, and that ordinals are per snapshot.
+- **P3-6:** the Q61 text no longer says units share the tubes' numbers.
+- **P3-7, pre-apply (read-only, prod):** there is no existing `api.philips_cv_*` relation or function, and
+  `pg_default_acl` is empty.
+
+**After the fixes:** prod equality was re-run, with 0 differences on every check, and the local rehearsal passed
+(`rehearse2.log`; the unknown field is now left out). Suites pass: m008 2, m009 7, m010 8, m011 8, sqlscan 20.
