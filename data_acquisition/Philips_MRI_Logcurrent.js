@@ -5,6 +5,7 @@ const {
   getRedisFileSize,
   getCurrentFileSize,
   updateRedisFileSize,
+  seedRedisFileSize,
 } = require("../redis/redisHelpers");
 const execTail = require("../read/exec-tail");
 const execLastMod = require("../read/exec-file_last_mod");
@@ -215,15 +216,25 @@ class PHILIPS_MRI_LOGCURRENT extends System {
         this.file_data = null;
         return;
       }
-      if (
-        this.prev_file_size === null ||
-        this.prev_file_size === 0 ||
-        this.delta < 0
-      ) {
-        // Reads entire file if redis reference is null or 0. Delt will be negative if new file on system.
-        await this.readEntireFile(note);
+      if (this.prev_file_size === null) {
+        // NO CURSOR (a system's first run on this host, or a fresh Redis):
+        // SEED IT AT THE SIZE MEASURED THIS RUN AND READ NOTHING. Reading the
+        // whole file instead ran LOG_2/LOG_3 out of memory on 245/214 MB
+        // files (2026-09-21), and on a DB that already holds the history it
+        // would insert it twice. The next run reads only what follows.
+        // (undefined = the Redis read failed: never seed on that.)
+        await this.seedCursor(note);
+        this.file_data = null;
+        return;
       }
-      if (this.prev_file_size > 0) {
+      if (this.prev_file_size === 0 || this.delta < 0) {
+        // Cursor 0 (file was empty) or a file smaller than its cursor
+        // (rotated / replaced): everything in it is new, read it all.
+        await this.readEntireFile(note);
+      } else if (this.prev_file_size > 0) {
+        // EXCLUSIVE: with a negative delta this used to run too and replace
+        // the whole-file read with the LAST |delta| BYTES (`tail -c-N`),
+        // ingesting a mid-line tail and dropping the start of the new file.
         await this.readFileDelta(note);
       }
     } catch (error) {
@@ -234,6 +245,52 @@ class PHILIPS_MRI_LOGCURRENT extends System {
         "PHILIPS_MRI_LOGCURRENT: getFileData",
         this.det,
         note,
+        error
+      );
+    }
+  }
+
+  async seedCursor(note) {
+    const seed_note = {
+      ...note,
+      seeded_at_bytes: this.current_file_size,
+    };
+    try {
+      const created = await seedRedisFileSize(
+        this.sme,
+        this.file_config.file_name,
+        this.current_file_size
+      );
+      if (created) {
+        // WARN ON PURPOSE (ONCE PER SYSTEM): history before this byte offset
+        // is not ingested on this host, and that must be visible.
+        seed_note.message = `No cursor: seeded at the current size (${this.current_file_size} bytes); earlier content not ingested. The next run reads only new data.`;
+        await this.addLogEvent(
+          this.W,
+          this.run_log,
+          "PHILIPS_MRI_LOGCURRENT: seedCursor",
+          this.det,
+          seed_note,
+          null
+        );
+      } else {
+        seed_note.message = "No cursor at read time, but one exists now: left as is.";
+        await this.addLogEvent(
+          this.I,
+          this.run_log,
+          "PHILIPS_MRI_LOGCURRENT: seedCursor",
+          this.det,
+          seed_note,
+          null
+        );
+      }
+    } catch (error) {
+      await this.addLogEvent(
+        this.E,
+        this.run_log,
+        "PHILIPS_MRI_LOGCURRENT: seedCursor",
+        this.cat,
+        seed_note,
         error
       );
     }

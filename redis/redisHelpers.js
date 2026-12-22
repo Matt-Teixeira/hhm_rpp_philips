@@ -55,6 +55,19 @@ async function updateRedisFileSize(sme, exec_path, file_path, file, run_log) {
   }
 }
 
+// SEED A MISSING SIZE CURSOR (Philips MRI logcurrent). SET NX: an existing
+// cursor is never overwritten, so a concurrent writer always wins. Returns
+// true if this call created the key. Throws on a Redis error (the caller logs).
+async function seedRedisFileSize(sme, file, size) {
+  const redisClient = await initRedis();
+  try {
+    const reply = await redisClient.set(`${sme}.${file}`, String(size), { NX: true });
+    return reply === "OK";
+  } finally {
+    await redisClient.quit();
+  }
+}
+
 async function getRedisFileSize(sme, file, run_log) {
   try {
     const redisClient = await initRedis();
@@ -249,6 +262,7 @@ module.exports = {
   updateRedisFileSize,
   getCurrentFileSize,
   getRedisFileSize,
+  seedRedisFileSize,
   passForProcessing,
   updateRedisLine,
   getRedisLine,

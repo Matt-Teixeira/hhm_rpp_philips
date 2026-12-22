@@ -26,11 +26,11 @@ triggered on a schedule, not a long-running service.
 | `PHILIPS_CV` | CV eventlog parsing (CV-1b) + the Philips CV insight stage (off by default) | **live** — `:22/:52` |
 | `PHILIPS_MRI_MONITOR_1`–`5` | MRI monitor deltas (Redis size cursor) | **live** — `:23/:53` |
 | `PHILIPS_MRI_RMMU_1`–`5` | MRI rmmu history/magnet/cryogenic | **live** — `:24/:54` |
-| `PHILIPS_MRI_LOG_1`–`5` | MRI logcurrent (cron: `--max-old-space-size=2048`) | **live**: `_1` `:26/:56`, `_4` `:27/:57`, `_5` `:28/:58`. `_2` and `_3` are **commented out** since 2026-09-21 (see Schedule) |
+| `PHILIPS_MRI_LOG_1`–`5` | MRI logcurrent (cron: `--max-old-space-size=2048`); a missing cursor is seeded, never a whole-file read | **live**: `_1` `:26/:56`, `_4` `:27/:57`, `_5` `:28/:58`. `_2` and `_3` are **commented out** since 2026-09-21 (see Schedule) |
 | `delete_old_files` | `log.saved_files` 48 h batched retention (advisory-locked) | **live** — `:05/:35` |
 | `PHILIPS_CT_REPLAY <dir>` | re-ingest a retained CT snapshot (`/state/retained/philips_ct/<SME>/<folder>`) | operator only — never scheduled |
 | `file_dt` | update file datetimes | **dead** — no cron entry, no runs in record; stays dead (standing decision) |
-| `reset_daily_system_totals` | daily totals reset | **installed**: `0 0 * * *` in svc's crontab, runs nightly. This page used to call it dead; the owner hasn't confirmed which is intended |
+| `reset_daily_system_totals` | daily totals reset | **live**: `0 0 * * *` in svc's crontab, nightly. Kept by owner decision 2026-12-22 (this page used to call it dead) |
 
 The `_1`–`_5` suffixes are run groups from `data_acquisition/on_boot_queries.js`
 (each family's boot query selects its systems). Incremental mechanism: Redis
@@ -66,11 +66,25 @@ month.
   `--max-old-space-size=2048`. The `npm run philips_mri_log_*` scripts in
   `package.json` still say 4096, and cron doesn't use them.
 - **`PHILIPS_MRI_LOG_2` and `_3` are commented out (since 2026-09-21
-  15:10 UTC).** Their first run on this host must parse SME01404 (245 MB) and
-  SME01405 (214 MB) whole. LOG_2 ran out of heap at 2 GB, and LOG_3 used up
-  host memory and was killed. They come back only after one of two things:
-  the app seeds a missing cursor at the current file size (code change plus a
-  release), or a one-off warm-up run with more memory.
+  15:10 UTC).** Their first run on this host had to parse SME01404 (245 MB)
+  and SME01405 (214 MB) whole. LOG_2 ran out of heap at 2 GB, and LOG_3 used
+  up host memory and was killed. The code fix landed 2026-12-22 (see
+  "Logcurrent cursors" below). Re-enabling them takes a release with that
+  fix, then uncommenting the two crontab lines (svc crontab, so the owner or
+  the runbook does it). State on this host at the fix: SME01404 and SME01405
+  have no file here any more, and all 16 group-2/3 systems already have
+  cursors. SME18368 and SME15805 have cursors larger than their files
+  (rotated), so their first run reads their whole files (15 MB and 6 MB).
+
+**Logcurrent cursors** (`data_acquisition/Philips_MRI_Logcurrent.js`
+`getFileData`; Redis key `<SME>.logcurrent.log` = bytes already read):
+
+| cursor | action |
+| --- | --- |
+| absent (Redis returns `null`) | **seed** it at the size measured this run (`SET NX`, never overwrites), read nothing, one WARN (`seedCursor`). Content before that offset is not ingested on this host. A fresh Redis (a new server) therefore starts at "now" with no whole-file reads and no duplicate history. |
+| Redis read failed | nothing is read or seeded; next run retries |
+| `0`, or larger than the file (rotated / replaced) | the whole file is read. Its lines are streamed, but every parsed row is held in memory until the insert, so memory grows with the file. Before 2026-12-22 a rotation also ran the delta read, which replaced this with the last \|delta\| bytes (`tail -c-N`): a mid-line tail, and the start of the new file lost. |
+| behind the size | only the delta is read. Note: the delta is buffered whole in memory (`tail -c` into a string), so a cursor left far behind (a family disabled for months) can still be a large read. |
 
 **Cron locks.** Each job runs under `flock -n /tmp/hhm_rpp_philips.<job>.lock`
 (lowercase npm-script name, e.g. `philips_ct`, `delete_old_db_files`). The
