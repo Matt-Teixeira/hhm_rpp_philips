@@ -18,6 +18,11 @@ class PHILIPS_MRI_LOGCURRENT extends System {
   constructor(sysConfigData, file_config, job_id, run_log, file_prop_name) {
     super(sysConfigData, file_config, job_id, run_log);
     this.file_config_prop_name = file_prop_name;
+    // This class reads two kinds of file: logcurrent.log (the LOG families,
+    // file_prop_name "logcurrent") and STT_MAGNET.txt (the RMMU families'
+    // stt_magnet step). Only logcurrent seeds a missing cursor; STT_MAGNET.txt
+    // is small and its first run still loads the whole file.
+    this.seed_missing_cursor = file_prop_name === "logcurrent";
     this.complete_file_path = `${this.data_acqu_path}/${sysConfigData.id}/${file_config.file_name}`;
   }
 
@@ -216,9 +221,9 @@ class PHILIPS_MRI_LOGCURRENT extends System {
         this.file_data = null;
         return;
       }
-      if (this.prev_file_size === null) {
-        // NO CURSOR (a system's first run on this host, or a fresh Redis):
-        // SEED IT AT THE SIZE MEASURED THIS RUN AND READ NOTHING. Reading the
+      if (this.prev_file_size === null && this.seed_missing_cursor) {
+        // logcurrent ONLY. NO CURSOR (a system's first run on this host, or
+        // a fresh Redis): SEED IT AT THE SIZE MEASURED THIS RUN, READ NOTHING. Reading the
         // whole file instead ran LOG_2/LOG_3 out of memory on 245/214 MB
         // files (2026-09-21), and on a DB that already holds the history it
         // would insert it twice. The next run reads only what follows.
@@ -227,9 +232,13 @@ class PHILIPS_MRI_LOGCURRENT extends System {
         this.file_data = null;
         return;
       }
-      if (this.prev_file_size === 0 || this.delta < 0) {
-        // Cursor 0 (file was empty) or a file smaller than its cursor
-        // (rotated / replaced): everything in it is new, read it all.
+      if (
+        this.prev_file_size === null ||
+        this.prev_file_size === 0 ||
+        this.delta < 0
+      ) {
+        // No cursor (STT_MAGNET.txt), cursor 0 (file was empty), or a file
+        // smaller than its cursor (rotated / replaced): read it all.
         await this.readEntireFile(note);
       } else if (this.prev_file_size > 0) {
         // EXCLUSIVE: with a negative delta this used to run too and replace

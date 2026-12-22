@@ -1,6 +1,7 @@
 "use strict";
 // Philips MRI logcurrent cursor handling (data_acquisition/Philips_MRI_Logcurrent.js getFileData):
-// - no cursor (Redis key absent): seed it at the measured size with SET NX, read nothing, WARN once;
+// - no cursor (Redis key absent): for logcurrent.log, seed it at the measured size with SET NX, read
+//   nothing, WARN once; for STT_MAGNET.txt (same class, RMMU stt_magnet step) read the whole file as before;
 // - cursor 0, or a file smaller than its cursor (rotated): read the whole file, and ONLY that (the old
 //   code also ran the delta read, which replaced it with the last |delta| bytes);
 // - cursor behind the size: read the delta;
@@ -51,17 +52,17 @@ const LOGCURRENT = require(path.join(ROOT, "data_acquisition/Philips_MRI_Logcurr
 const phil_mri_logcurrent = require(path.join(ROOT, "jobs/Philips/MRI/logcurrent.js"));
 
 const LINES = ["first line of the new file", "second line", "third line"];
-function system() {
+function system(prop = "logcurrent") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mri-logcurrent-"));
   fs.writeFileSync(path.join(dir, "logcurrent.log"), LINES.join("\n") + "\n");
   process.env.DATA_STORE_DEV = path.dirname(dir);
   const sme = path.basename(dir);
   const file_config = { file_name: "logcurrent.log", dir_name: "logcurrent", parsers: ["no_such_parser"], pg_tables: ["log.philips_mri_logcurrent"] };
-  return new LOGCURRENT({ id: sme, debian_server_path: dir, time_zone_id: "America/New_York" }, file_config, "job", { log_events: [] }, "logcurrent");
+  return new LOGCURRENT({ id: sme, debian_server_path: dir, time_zone_id: "America/New_York" }, file_config, "job", { log_events: [] }, prop);
 }
-async function prepare(o) {
+async function prepare(o, prop) {
   reset(o);
-  const s = system();
+  const s = system(prop);
   await s.getRedisFileSize();
   await s.getCurrentFileSize();
   await s.getFileData();
@@ -99,6 +100,19 @@ test("Redis read failed (undefined): never seeded, nothing read", async () => {
   assert.deepStrictEqual(state.seeds, []);
   assert.deepStrictEqual(state.tails, []);
   assert.ok(!s.file_data);
+});
+
+test("STT_MAGNET.txt (the RMMU families' stt_magnet step) never seeds: no cursor still reads the whole file", async () => {
+  const s = await prepare({ prev: null, size: 100 }, "stt_magnet");
+  assert.deepStrictEqual(state.seeds, []);
+  assert.deepStrictEqual(state.tails, []);
+  assert.deepStrictEqual(await lines(s.file_data), LINES);
+});
+
+test("STT_MAGNET.txt rotated: the whole new file, no tail read (the rotation fix covers both users)", async () => {
+  const s = await prepare({ prev: 31_207_153, size: 6_422_528 }, "stt_magnet");
+  assert.deepStrictEqual(state.tails, []);
+  assert.deepStrictEqual(await lines(s.file_data), LINES);
 });
 
 test("cursor 0: the whole file is read", async () => {

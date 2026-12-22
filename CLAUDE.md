@@ -77,13 +77,15 @@ month.
   (rotated), so their first run reads their whole files (15 MB and 6 MB).
 
 **Logcurrent cursors** (`data_acquisition/Philips_MRI_Logcurrent.js`
-`getFileData`; Redis key `<SME>.logcurrent.log` = bytes already read):
+`getFileData`; Redis key `<SME>.<file>` = bytes already read). The same class
+reads `logcurrent.log` for the LOG families and `STT_MAGNET.txt` for the RMMU
+families' `stt_magnet` step:
 
 | cursor | action |
 | --- | --- |
-| absent (Redis returns `null`) | **seed** it at the size measured this run (`SET NX`, never overwrites), read nothing, one WARN (`seedCursor`). Content before that offset is not ingested on this host. A fresh Redis (a new server) therefore starts at "now" with no whole-file reads and no duplicate history. |
+| absent (Redis returns `null`) | `STT_MAGNET.txt`: the whole file is read (small; unchanged). `logcurrent.log`: **seed** it at the size measured this run (`SET NX`, never overwrites), read nothing, one WARN (`seedCursor`). Content before that offset is not ingested on this host. A fresh Redis (a new server) therefore starts at "now" with no whole-file reads and no duplicate history. |
 | Redis read failed | nothing is read or seeded; next run retries |
-| `0`, or larger than the file (rotated / replaced) | the whole file is read. Its lines are streamed, but every parsed row is held in memory until the insert, so memory grows with the file. Before 2026-12-22 a rotation also ran the delta read, which replaced this with the last \|delta\| bytes (`tail -c-N`): a mid-line tail, and the start of the new file lost. |
+| `0`, or larger than the file (rotated / replaced) | the whole file is read. Its lines are streamed, but every parsed row is held in memory until the insert, so memory grows with the file. Before 2026-12-22 a rotation also ran the delta read, which replaced this with the last \|delta\| bytes (`tail -c-N`): a mid-line tail, and the start of the new file lost. That happened on 69 runs in the 7 days to 2026-12-22: LOG_4 13, LOG_5 35, RMMU_3 19, RMMU_4 2. |
 | behind the size | only the delta is read. Note: the delta is buffered whole in memory (`tail -c` into a string), so a cursor left far behind (a family disabled for months) can still be a large read. |
 
 **Cron locks.** Each job runs under `flock -n /tmp/hhm_rpp_philips.<job>.lock`
