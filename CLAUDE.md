@@ -26,7 +26,7 @@ triggered on a schedule, not a long-running service.
 | `PHILIPS_CV` | CV eventlog parsing (CV-1b) + the Philips CV insight stage (off by default) | **live** — `:22/:52` |
 | `PHILIPS_MRI_MONITOR_1`–`5` | MRI monitor deltas (Redis size cursor) | **live** — `:23/:53` |
 | `PHILIPS_MRI_RMMU_1`–`5` | MRI rmmu history/magnet/cryogenic | **live** — `:24/:54` |
-| `PHILIPS_MRI_LOG_1`–`5` | MRI logcurrent (cron: `--max-old-space-size=2048`); a missing cursor is seeded, never a whole-file read | **live**: `_1` `:26/:56`, `_4` `:27/:57`, `_5` `:28/:58`. `_2` and `_3` are **commented out** since 2026-09-21 (see Schedule) |
+| `PHILIPS_MRI_LOG_1`–`5` | MRI logcurrent (cron: `--max-old-space-size=2048`); a missing cursor is seeded, never a whole-file read | **live**: `_1` `:26/:56`, `_3` `:27/:57` (since 2026-12-22), `_4` `:27/:57`, `_5` `:28/:58`. `_2` is **commented out** (see Schedule) |
 | `delete_old_files` | `log.saved_files` 48 h batched retention (advisory-locked) | **live** — `:05/:35` |
 | `PHILIPS_CT_REPLAY <dir>` | re-ingest a retained CT snapshot (`/state/retained/philips_ct/<SME>/<folder>`) | operator only — never scheduled |
 | `file_dt` | update file datetimes | **dead** — no cron entry, no runs in record; stays dead (standing decision) |
@@ -54,7 +54,7 @@ app_tools …`, sending its output to `/opt/run-logs/hhm_rpp_philips/cron.*`.
 | `22,52` | `PHILIPS_CT` (0 s), `PHILIPS_CV` (30 s) |
 | `23,53` | `PHILIPS_MRI_MONITOR_1`–`5` (0/12/24/36/48 s) |
 | `24,54` | `PHILIPS_MRI_RMMU_1`–`5` (0/12/24/36/48 s) |
-| `26,56` / `27,57` / `28,58` | `PHILIPS_MRI_LOG_1` (0 s), `#LOG_2` (30 s) / `#LOG_3` (0 s), `LOG_4` (30 s) / `LOG_5` (0 s) |
+| `26,56` / `27,57` / `28,58` | `PHILIPS_MRI_LOG_1` (0 s), `#LOG_2` (30 s) / `LOG_3` (0 s), `LOG_4` (30 s) / `LOG_5` (0 s) |
 | `0 0 * * *` | `reset_daily_system_totals` |
 
 The run log agrees. Over the 7 days to 2026-12-22, every live read family
@@ -65,16 +65,31 @@ month.
 - **LOG families: 2 GB heap, two per minute.** The crontab runs them with
   `--max-old-space-size=2048`. The `npm run philips_mri_log_*` scripts in
   `package.json` still say 4096, and cron doesn't use them.
-- **`PHILIPS_MRI_LOG_2` and `_3` are commented out (since 2026-09-21
-  15:10 UTC).** Their first run on this host had to parse SME01404 (245 MB)
-  and SME01405 (214 MB) whole. LOG_2 ran out of heap at 2 GB, and LOG_3 used
-  up host memory and was killed. The code fix landed 2026-12-22 (see
-  "Logcurrent cursors" below). Re-enabling them takes a release with that
-  fix, then uncommenting the two crontab lines (svc crontab, so the owner or
-  the runbook does it). State on this host at the fix: SME01404 and SME01405
-  have no file here any more, and all 16 group-2/3 systems already have
-  cursors. SME18368 and SME15805 have cursors larger than their files
-  (rotated), so their first run reads their whole files (15 MB and 6 MB).
+- **`PHILIPS_MRI_LOG_2` is commented out; `_3` is live again (2026-12-22).**
+  Both were commented out on 2026-09-21 15:10 UTC: their first run on this
+  host had to parse SME01404 (245 MB) and SME01405 (214 MB) whole. LOG_2 ran
+  out of heap at 2 GB, and LOG_3 used up host memory and was killed. The
+  cursor fix (see "Logcurrent cursors" below) was released as `3baf8e5` and
+  both lines were uncommented for the 19:56 tick on 2026-12-22.
+  - LOG_3: success, 0 errors, 14 warnings (missing files). SME15805 had
+    rotated, so its whole file was read in one go: 50,517 rows.
+  - LOG_2: SME18368 had rotated too, and by then its file had grown to
+    about 21 MB, about 98k rows. The rows go to Postgres as one insert. At
+    19:58:41 the kernel OOM killer (host down to about 520 MB free of 7.9 GB)
+    killed the Postgres process running it, and Postgres restarted all its
+    connections: the shared DB was unavailable for about 5 s. LOG_2 then
+    crashed on the connection error without a `run_outcome` (no row in
+    `util.app_run_logs` and no JSON run log; the record is only in
+    `cron.philips_mri_log_2.out`). Nothing from SME18368 was written.
+  - The owner commented the LOG_2 line out again before the 20:26 tick, and
+    decided not to fix it, because the trigger is specific to this host: a
+    family left disabled while a rotated file kept growing, and very little
+    free memory. A new server's fresh Redis seeds cursors, and a rotation
+    noticed within 30 min reads a small file.
+  - If LOG_2 is re-enabled here, it will make the same read. SME18368's
+    cursor (22,860,310) is still past the end of its file, so its first run
+    reads the whole file as a single insert. Batching that insert would
+    remove the risk; it was not done.
 
 **Logcurrent cursors** (`data_acquisition/Philips_MRI_Logcurrent.js`
 `getFileData`; Redis key `<SME>.<file>` = bytes already read). The same class
@@ -85,7 +100,7 @@ families' `stt_magnet` step:
 | --- | --- |
 | absent (Redis returns `null`) | `STT_MAGNET.txt`: the whole file is read (small; unchanged). `logcurrent.log`: **seed** it at the size measured this run (`SET NX`, never overwrites), read nothing, one WARN (`seedCursor`). Content before that offset is not ingested on this host. A fresh Redis (a new server) therefore starts at "now" with no whole-file reads and no duplicate history. |
 | Redis read failed | nothing is read or seeded; next run retries |
-| `0`, or larger than the file (rotated / replaced) | the whole file is read. Its lines are streamed, but every parsed row is held in memory until the insert, so memory grows with the file. Before 2026-12-22 a rotation also ran the delta read, which replaced this with the last \|delta\| bytes (`tail -c-N`): a mid-line tail, and the start of the new file lost. That happened on 69 runs in the 7 days to 2026-12-22: LOG_4 13, LOG_5 35, RMMU_3 19, RMMU_4 2. |
+| `0`, or larger than the file (rotated / replaced) | the whole file is read. Its lines are streamed, but every parsed row is held in memory and sent to Postgres as one insert, so memory (node's and the Postgres process's) grows with the file (see LOG_2 above). Before 2026-12-22 a rotation also ran the delta read, which replaced this with the last \|delta\| bytes (`tail -c-N`): a mid-line tail, and the start of the new file lost. That happened on 69 runs in the 7 days to 2026-12-22: LOG_4 13, LOG_5 35, RMMU_3 19, RMMU_4 2. |
 | behind the size | only the delta is read. Note: the delta is buffered whole in memory (`tail -c` into a string), so a cursor left far behind (a family disabled for months) can still be a large read. |
 
 **Cron locks.** Each job runs under `flock -n /tmp/hhm_rpp_philips.<job>.lock`
