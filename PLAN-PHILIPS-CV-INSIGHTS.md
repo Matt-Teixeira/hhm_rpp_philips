@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-02):** CV-1b day 2 live since 2026-11-30 14:03 UTC (§7.15), on track; the 5 clean days run to ~2026-12-05 14:03 UTC. Backfill done (§7.16). C1-Philips on prod (`70b541f`, §8.3). Migration 010 reviewed (`dfd5dea`, §8.2), pulled on prod, not applied; both grants done. CV-2 (§8.11–§8.12) and CV-3 (§9) built, reviewed, on DEV; extract guard `c2b90ed` (§7.15). **Dry runs on prod: all five attached months PASS and ACCEPTED; old/new parser check ACCEPTED (§8.7).** **CV-5 (§10, Q47–Q58 AGREED) BUILT on local branch `cv5` (§10.12): tests, local PG14 rehearsal and hook harness pass; next one Codex round (`REVIEW-CV5-HANDOFF.md`); kept off `DEV` until your step-5 promotion (Q58).** After the gate: you apply 010, promote and pull Philips, then the first `--apply`, verify per system, derive (`~/philips_cv_evidence/PROD-STEPS-010-CV2.md` steps 3, 5, 7–12).
+**Next (2026-12-11):** CV-5 stage ENABLED on prod (`b12f28c`) 2026-12-11 13:47 UTC; its 5 clean days run over the break (§10.9, daily `watch96.js` in `~/philips_cv_evidence/out/96_cv5_on_<date>.txt`; day 1 clean). CV-6 viewer: 011 applied on prod, page built and verified, awaits your review (§11.9). **CV-4 findings: design drafted (§12, read-only), Q68–Q86 open**; evidence `~/philips_cv_evidence/cv4/`. Note from §12: once CV-4 writes findings, the CV-5 rehearsal check `OTHERS_SQL` (`insight/philips_cv/stage.js`) must leave out the `philips_cv` / `pcv_` rows. Migration number: CV-4 (Q83) and MRI-1 both want 012.
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -2053,3 +2053,305 @@ No P1. All findings accepted and fixed (uncommitted at writing):
 - **`verify.js`** on the real views: 0 differences in 4,951 comparisons; `--probe` caught 20 of 20 planted errors.
 - **Left:** your review (Q67: the fleet view, then the busiest system, a biplane, and the one with the most no-data
   days). `PHILIPS_CV_INLINE_VIEWS` is dev-only and now unused; remove it in the next page change.
+
+---
+
+## 12. CV-4: findings — design (drafted 2026-12-11, read-only; for review)
+
+**What CV-4 is** (§2 item 8, §4): rules that turn `insight.philips_cv_daily` into open / resolved findings in the shared
+`insight.findings` (`source = 'philips_cv'`, keys `pcv_*`), replayed over the history first, then kept current by the
+stage. Precedent (read only): `hhm_rpp_ge` PLAN-CV §10 (GE CV-4), PLAN-MRI §9 (MRI-4), PLAN-CT §14, and the code in
+`insight/findings/` (`state.js`, the fold) and `insight/cv/findings/`, `insight/mri/findings/`. **Q68–Q86 are open.**
+Nothing was built, committed or written; every number below comes from read-only queries.
+
+**Evidence:** `~/philips_cv_evidence/cv4/` (README is the index: `sql/` → `out/`, the replay in `js/`). Read through
+`q.js` only, insight tables and `api.philips_cv_*` views only (no `log.*`), device days bounded to 2026-05-01 …
+2026-12-31, data through the extract watermark of 2026-12-11 15:18 UTC. **System ids are masked in this section and in
+the evidence:** `S01` … `S38` = the 38 systems of `api.philips_cv_coverage_v` in `system_id` order (the `sys` CTE in
+`cv4/sql/01` maps them back); sites `T01` … the same way (`sql/07`). No serial or unit hash was read.
+
+**Method (as GE CV §10 / MRI §9):** the daily cells of every candidate series, per system; each candidate rule replayed
+day by day with GE CT's own fold (`hhm_rpp_ge/insight/findings/state.js` `step`, required read-only): open on a trip,
+severity never falls, resolve after 14 evaluated days without a trip, one open finding per key. Evaluated days = the
+system's **covered** device days (`coverage_v` `full` or `partial`); a `no_data` day is not evaluated, so it never
+counts toward a resolve (§2 item 5). Baseline = the median over the data days in D−28..D−1, ≥ 7 needed. 7 d = D−6..D.
+
+### 12.1 Evidence (read-only, prod, 2026-12-11)
+
+**The history is short.** May and June captures were detached before CV-2 ran (§8.1, `out/80`), so 37 of 38 systems
+start between 2026-06-22 and 07-23; one (S16) has covered days from 05-01. In all: **4,506 covered system-days =
+148.2 system-months**; 24 systems reporting (a covered day on or after 12-04). Identity facts (tube type, serials, tube
+counters) start 2026-06-22 (`out/03`).
+
+| Candidate | What the series show (`out/10`–`25`) | Reading |
+|---|---|---|
+| **Error storm** (`pcv.error`) | 38 systems; errors on 3,152 of 4,506 covered days; median of the systems' medians 9 a day. With GE's test (≥ 300 and ≥ 10× baseline) on **all** errors: 37 storm days on 12 systems, **29 of them one code, 620000008** (DICOM DUL violation, 295–6,372 a day). On the **residual** (below): 9 days on 4 systems at 300, 21 days at 100 | 620000008 bursts hit several systems of one site on the same day (15 days with ≥ 3 systems; sites T01, T07, T02; `storm_days.js all`). That is the signature of something on the network probing DICOM ports, not of a device fault. The residual storms are single-subsystem bursts: Xper module errors (650000049), generator programming / validation failures, fatal software exceptions, SIB GENCAN errors, detector configuration errors |
+| **Standing error codes** | Three single codes run for weeks at a level the baseline absorbs: S35 510610010 (device programming failure: X-ray generator) ~1,000 a day in June–July, then stops; **S12 70000151** (image processing malfunction, missing images on a display) ~250 a day every month since June; S08 650000049 in July–August (`out/24`) | A storm rule with a baseline can't see a storm that was already running when the history starts |
+| **Warning storm** (`pcv.warning`, minus connectivity, remote link, collisions) | At ≥ 1,000 and ≥ 10× baseline: 6 days on 2 systems: **S08** collimator wedge failed (40000023, 1,518 and 1,738 a day, 10-26 and 11-06) and gcLog cleanup errors (11-04); **S23** drive error: user undervoltage (63001046, 1,527–3,862 a day, 07-14 → 07-23). At ≥ 300: 16 days on 6 systems, adding site-wide COM / DICOM warnings on 07-21/22 (the DUL days) and S27's statistical parameter errors (`out/21`) | Real mechanics events appear as warnings, not errors |
+| **X-ray not possible** (510032770) | 36 systems; **on 1,924 of 4,506 covered days (43%)**, median 2 on a day that has any; maxima 46 (S08 10-26), 39 (S25 07-28), 38 (S36 11-03) (`out/16`) | A routine message. Only a jump says something |
+| **Generator: mains power** (`mains_undervoltage`, `miu_phase`, `adu_undervoltage`) | 14 systems; the three kinds always together; **9 days with ≥ 3 systems on the same day**, each the systems of one or two sites (T08: S10–S14; T03: S33–S35; with S31 of T05, S17 or S37 on some) (`out/11`, `out/07`) | Site power dips, seen by the systems there |
+| **Generator: tube / HV** (`grid_leakage`, `tube_arcing`, `tube_adaptation_required`, `generator_exception`) | **S36 grid leakage current out of range on 47 days since 09-10 (1,438 rows), still on 12-10.** Tube arcing on 6 systems (2–11 days each), matching the rise of their `ArcingCounter` (S12 93→95, S13 507→510, S14 29→36, S35 72→85, S37 85→96). S08 "tube has to be adapted" 08-05 and 11-03 → 11-05 (531 rows). S27 generator exception on 61 of 134 days (≤ 10 a day) | The strongest hardware signal in the data |
+| **Detector temperature** | Two model clusters (~30 °C and ~40–46 °C daily max). **0 days ≥ 4 °C above the system's own 28-day median; 5 days at +3 °C** (`out/12`) | Nothing to find without the normal band (§5, field service) |
+| **IP-PC POST / disks** | POST disk failures logged at every boot: S11 and S37 on 113 of 165 days each, S17 60, S20 53, S28 47. "One or more POSTs failed" alone (no disk named): S21 102 days, S30 71 (`out/17`) | Standing disk faults on a few systems; the generic POST line adds standing noise |
+| **Archiving** (`archive_job_failed`, `storage_commit_failed`) | Job failures on 25 systems, 347 days; mostly episodes of 1–3 weeks (S07, S08, S11); **S26 standing** (114 and 109 of 169 days) (`out/15`) | Episodes, one standing system |
+| **Archive configuration, DICOM association** | `archive_config` on 26 systems, 2,026 days; `dicom_assoc_error` 112–145 days on three T08 systems; `dicom_assoc_warning` 441 k rows on 35 systems | Standing configuration states |
+| **Remote link** | `psa_died` on 23 systems, 1,467 days (78 k rows). **6 systems never logged `connected`** (S07, S19, S20, S21, S34, S37; all of site T10). The only "lost" episodes (`not_connected` ≥ 3 days of 7, none `connected`, after having connected) **all start 2026-08-21 on S16, S17, S26: the three systems of site T06** (`out/14`, `out/07`) | A site or provider event, and a configuration state; not a device fault |
+| **Tube / generator / software change** | **0 changes** in the history: no serial first seen after a system's first identity report (two biplanes report two serials from day 1); one software version per system on all 37 (`out/22`). Tube counters: 5 decreases, all one unit (S34 unit 2) reading 0 for a day and back (`out/20`) | The rule can't be shown on real data yet |
+| **Collisions** | 15 systems, 578 days, median 2 a day (`out/18`) | Everyday use (GE CV F4) |
+| **Late data** | 592 of 2,090 exports (28%) reach ≥ 3 device days back, 55 more than 7 (`out/08`). Each touched day is rebuilt (Q37) | A day's counts can change after the findings were evaluated (Q79) |
+
+**Shared tables (read from the migrations and prod, `out/00`, `out/06`):** `insight.findings.source` has no CHECK; the
+key `(system_id, finding_key, opened_at)` and the one-open index don't include `source`, but `pcv_` keys can't collide.
+`finding_catalog.finding_key` must match `^[a-z][a-z0-9_]*$` and is the findings' foreign key, so the catalog rows must
+exist before the first finding. Every view on `insight.findings` filters its own source (`ge_ct_findings_v`,
+`ge_ct_system_summary_v`, `ge_cv_findings_v`, `ge_cv_system_summary_v`); GE CV and MRI verifiers select their own
+prefix (`cv_`, `mri_`); the GE CT verifiers select CT key families (C1-Philips, §8.3). `insight_writer` already has
+DML on both tables. **One Philips change is needed:** the CV-5 rehearsal's `OTHERS_SQL` (`stage.js`) fingerprints
+`findings` and `finding_catalog` whole ("no finding yet"); it must leave out `source = 'philips_cv'` / `pcv_` rows.
+
+### 12.2 Proposed rules (replayed)
+
+Keys `pcv_`; category `reliability` unless said; `customer_visible = false` for all (Q80). Every rule is per system.
+
+| # | Finding key | Rule | Severity | Replay (`out/30`, `out/31`) |
+|---|---|---|---|---|
+| 1 | `pcv_error_storm` | **spike:** a storm day = residual `pcv.error` ≥ 100 and ≥ 10× max(baseline, 1), in the last 7; **persistent:** one residual code ≥ 50 a day on ≥ 5 of the last 7 data days | high with ≥ 3 storm days in 28, else medium | 12 on 11 systems, 5 open (3 on reporting systems): S08 07-15 → 09-03 (high, Xper module 650000049) and 10-30 → 11-11 (high, generator programming / validation); **S26 12-02 → open** (fatal software exceptions 730999900/01, ~280 a day each); **S29 12-07 → open** (SIB GENCAN error 80010014, ~250 a day); **S12 07-06 → open** (persistent, 70000151); S35 06-26 → 07-25 (persistent, 510610010); S06, S07 (650000049), S25 (70000151, stopped sending); S19 (detector configuration), S31, S36 short |
+| 2 | `pcv_warning_storm` | residual `pcv.warning` ≥ 1,000 and ≥ 10× max(baseline, 1) on a day in the last 7 | high with ≥ 3 such days in 28, else medium | 2: **S08 10-26 → 11-26** (high, collimator wedge), **S23 07-14 → open** (high, drive undervoltage; stopped sending 08-02) |
+| 3 | `pcv_xray_not_possible` | a day with ≥ 10 "X-ray not possible" and ≥ 5× max(baseline, 1) in the last 7 (the absolute test alone while there is no baseline) | medium | 21 on 15 systems, 3 open: **S14 12-07 → open**, **S19 11-24 → open**, S25 (stopped); 0.14 per system-month |
+| 4 | `pcv_tube_generator_fault` | grid leakage, tube arcing, tube adaptation or generator exception on ≥ 2 data days of 7, or ≥ 20 on one day | high with ≥ 7 such days in 28, else medium | 9 on 6 systems, 2 open: **S36 09-11 → open (high, grid leakage)**, **S27 06-30 → open (high, generator exception)**; S08 08-05 and 10-26 → 11-26 (tube adaptation, generator exception); S35 tube arcing ×3 (the last with grid leakage), S37 tube arcing, S07 generator exception |
+| 5 | `pcv_mains_power_fault` | mains undervoltage / MIU phase / ADU undervoltage on ≥ 2 data days of 7 | low; category `environment` | 14 on 7 systems (T08, T03, T05 and S37), 0 open; S34 and S35 four times each, on the same days |
+| 6 | `pcv_ippc_disk_failures` | an IP-PC disk failure (`post_disk`, `image_disk`, `os_disk`) on ≥ 3 data days of 7 | medium | 14 on 10 systems, 8 open (5 on reporting systems): **S11 and S37 07-02 → open** (every boot), **S17 08-04 → open**, S26 12-04 → open, S36 12-03 → open; S20, S23, S28 open at their last day |
+| 7 | `pcv_archive_failures` | archive job failed or storage commit failed on ≥ 3 data days of 7 | low | 19 on 13 systems, 4 open; **S26 06-30 → open** (standing); episodes on S07 ×3, S08 ×3, S11 ×3 |
+| 8 | `pcv_tube_changed` (event) | a tube or generator serial ordinal first seen after the system's first identity report; opens on that device day, resolves 30 days later or at the next change (CT `tube_replaced`) | info; category `tube` | **0** (no change in the history). Evidence: field and ordinals only, never the hash (Q61) |
+
+**Total (rules 1–7):** 91 findings on 29 systems, **0.61 per system-month**; 23 open, **13 on the 24 reporting systems**
+(`out/34`):
+
+| Reporting system | Open |
+|---|---|
+| S11, S37 | IP-PC disk failures (since their first days) |
+| S12 | error storm, persistent: 70000151 (since 07-06) |
+| S14 | X-ray not possible (12-07) |
+| S17 | IP-PC disk failures (08-04) |
+| S19 | X-ray not possible (11-24) |
+| S26 | error storm (12-02), IP-PC disk (12-04), archive failures (standing) |
+| S27 | tube / generator: generator exception (high, since 06-30) |
+| S29 | error storm: SIB GENCAN (12-07) |
+| S36 | **tube / generator: grid leakage (high, since 09-11)**, IP-PC disk (12-03) |
+
+The other 10 open findings are on systems that stopped sending; they stay open at their `data_through` (Q80). 9 systems
+have no finding.
+
+**The storm residual** = `pcv.error` by code (dim) minus: the codes of rules 3–7 (510032770; the 11 generator-fault
+codes; the 7 IP-PC codes; 570000016, 620000013, 670000208) and **620000008** (Q69). It is exact from
+`philips_cv_daily` because `pcv.error` has dim = code, whatever named facts a row also emits (MRI F2's argument; CV's
+"one named fact per row" note doesn't apply). New codes count until reviewed. The warning residual is the same over
+`pcv.warning`, minus also the connectivity and remote-link codes and collisions (63001127).
+
+**Sensitivity** (findings / open / open on a reporting system / systems; `out/32`):
+
+| Change | Effect |
+|---|---|
+| storm floor 300 (GE) / 200 / 50 | 8/3/2/6 · 10/4/3/8 · 16/5/3/14 (base 12/5/3/11). 300 drops S29's SIB GENCAN week (open now) and S31; 50 adds single days of 50–100 |
+| storm with 620000008 counted | 20/11/4/18: +8 findings, every one a DUL burst |
+| storm without the persistent variant / persistent at ≥ 20 a day | 10/4/2/9 (loses S12, S35) / 20/5/3/13 (adds S13, S14 DICOM association weeks) |
+| warning storm floor 300 / 500 | 8/5/1/6 / 3/1/0/3 (base 2/1/0/2) |
+| X-ray not possible floor 5 / 15 / 20; factor 3 | 67/17/10/33 · 6/1/0/6 · 4/1/0/4; 25/4/3/15 (base 21/3/2/15) |
+| tube / generator on ≥ 1 day / ≥ 3 days | 28/4/4/17 / 7/2/2/4 (base 9/2/2/6) |
+| mains power on ≥ 1 day / ≥ 3 days | 37/9/7/14 / 5/0/0/3 (base 14/0/0/7) |
+| IP-PC every POST dim / disk on ≥ 5 days | 20/13/7/15 / 10/4/3/6 (base 14/8/5/10) |
+| archive on ≥ 2 days / ≥ 5 days | 41/14/7/23 / 4/2/1/3 (base 19/4/1/13) |
+| full-coverage days only (partial days not evaluated) | 92 vs 94 findings over every replayed candidate (the remote-link one included); the rest are opening days shifted at the history start (`out/33`) |
+| "sustained weekly rise" (7-day residual ≥ 3× the 4 weeks before), on top of rule 1 | 27 / 12 findings at a weekly floor of 50 / 100, almost all in the first weeks of the history (thin baselines) (`out/23`): not proposed |
+
+**One episode, several findings** (as GE CV §10.2): S08 2026-10-09 → 11-26 opens X-ray not possible, tube / generator
+(tube adaptation), warning storm (collimator wedge) and error storm (generator programming and validation failures).
+**One site, several systems:** mains power and the 620000008 bursts arrive per site. Linking either is a viewer
+concern (Q86), not a rule change.
+
+### 12.3 Not findings in v1 (data only, shown in the viewer)
+
+- **Detector / ambient temperature:** no normal band (§5); no excursion ≥ 4 °C over a system's own median.
+- **Remote link** (`psa_died`, `not_connected`): standing on 6 systems that never connected; the only "lost" episodes
+  are one site on one day (Q75).
+- **620000008 DICOM DUL violations and DICOM association warnings / errors:** network-side and per site; standing on
+  T08.
+- **Archive configuration problem:** standing on 26 systems.
+- **Collisions:** everyday use (GE CV F4).
+- **User messages** (`fault`, `geometry_partly_available`, the user-message X-ray-not-possible): 31–37 systems, 517–1,986
+  days; the cause text is masked (Q20).
+- **Software version changes:** none seen; the viewer's inventory history shows them (Q61).
+- The §2 watch list (exams, beam-on time, power-on hours, environment sensors).
+
+### 12.4 Design (follows GE CV §10.4, MRI §9.4)
+
+- **Files** (new): `insight/philips_cv/findings/`:
+  - `context.js`: dense per-system day series from `philips_cv_daily` (`pcv.error` and `pcv.warning` by code, the named
+    metrics by dim) and the covered days from the coverage query (§9.1), in the shape GE's fold expects
+    (`days [{n, day, start_at, last_at}]`, `by_day`, `empty`);
+  - `rules.js`: the registry of §12.2, `validate` (prefix `pcv_`, internal only, known categories), `catalog_rows()`;
+  - `load.js`: daily cells, covered days, inventory ordinals;
+  - `run.js`: rehearse / apply / replay; `as_philips_rows` sets `source = 'philips_cv'` and refuses a non-`pcv_` key
+    (as GE CV `as_cv_rows`); its reconcile, writes and deletes are filtered by `source = 'philips_cv'`;
+  - `verify_sql.js` / `verify.js`: independent SQL (`RANGE` windows over covered days, `percentile_cont` baselines,
+    CT's island method) equals the stored rows field by field; catalog `pcv_*` = registry; invariants (as GE CV).
+- **The fold is GE's, vendored** (Q81): `hhm_rpp_ge/insight/findings/state.js` and the two pure files it requires,
+  byte-identical, with a checksum test (as `db.js`, `stage_wrapper.js`).
+- **Times** (Q85): windows on device days. `data_through` and the evidence's days are device days.
+- **Evidence (jsonb):** codes, closed-vocabulary dims, counts, device days, thresholds; tube changes as field +
+  ordinal. Never a label from the data, a serial or unit hash, or text: `verify` checks every string in it against
+  those forms (as CV-3 check C).
+- **Modes** (Q79): each run replays, from its first covered day, every system whose daily changed since the last
+  findings run (derive's pending protocol records them), and makes that system's `philips_cv` rows exactly the replay.
+  `--replay` does every system.
+- **Interlocks (as GE CV, with its P2 fix):** runs only as `insight_writer`; schema ≥ the CV-4 migration; a successful
+  `philips_cv_derive` on record, no pending days, codes paid; covered days with facts = days in daily, both ways.
+- **Stage** (Q84): a findings step after derive in the CV-5 stage, behind its own switch; job state
+  `philips_cv_findings` (no migration: `job_state` takes any name, §10.1).
+- **Shared code:** none changed in `hhm_rpp_ge` except the migration (Q82). `OTHERS_SQL` in Philips `stage.js` scoped
+  (§12.1).
+
+### 12.5 Questions (Q68–Q86; recommendation first)
+
+- **Q68. The rule set.** **Recommended:** rules 1–8 of §12.2 with their thresholds, and the §12.3 data-only list.
+  - Not chosen: fewer rules now (storm, X-ray not possible, tube / generator only). Rules 5–7 are cheap, internal and
+    low / medium, and their replay is understood.
+- **Q69. The error storm.** **Recommended:** residual as §12.2 (620000008 left out), floor 100 and 10×, plus the
+  persistent variant under the same key (as MRI F8's spike / persistent table rule).
+  - Not chosen: GE's floor 300. Philips error days are lower (median 9 a day against GE CV's ~35), and 300 drops
+    S29's SIB GENCAN week, open now.
+  - Not chosen: counting 620000008. It adds 8 findings, every one a per-site DUL burst.
+  - Not chosen: a separate `pcv_persistent_error_code` key. It splits one kind of evidence in two.
+- **Q70. Warnings.** **Recommended:** their own key, `pcv_warning_storm`, floor 1,000 and 10×: 2 findings, both
+  mechanics hardware (collimator wedge, drive undervoltage).
+  - Not chosen: floor 300. It adds the 07-21/22 site-wide COM / DICOM warnings (the DUL days) and S27's statistical
+    parameter errors.
+  - Not chosen: errors and warnings in one storm. Warnings run ~2.5× errors and would swamp the error baseline.
+- **Q71. X-ray not possible.** **Recommended:** the spike rule (≥ 10 a day and ≥ 5× baseline), medium.
+  - Not chosen: "recurring" (≥ N days of 7). It is on 43% of covered days, so the finding would open early and never
+    resolve on most systems.
+  - Not chosen: floor 5 (67 findings) or 15 (6). 10 is the knee.
+- **Q72. Generator faults: two keys.** **Recommended:** `pcv_tube_generator_fault` (medium / high) and
+  `pcv_mains_power_fault` (low, `environment`).
+  - Not chosen: one key. It would rank a site's power dips with S36's grid leakage.
+  - Not chosen: mains power as data only. It recurs at 4 sites, and a low internal finding costs nothing. Each system
+    at a site gets its own finding (Q86).
+- **Q73. IP-PC.** **Recommended:** disk failures only, on ≥ 3 days of 7, medium.
+  - Not chosen: every POST dim. It adds standing "one or more POSTs failed" findings with no disk named (S21, S30, S02).
+  - Not chosen: high at ≥ 14 disk days in 28. S11 and S37 would be high for five months with nothing changing.
+- **Q74. Archiving.** **Recommended:** `pcv_archive_failures`, low, on ≥ 3 days of 7. Unarchived images matter to the
+  customer, and 12 of 13 systems show episodes, not a standing state.
+  - Not chosen: data only, as GE CV's dose export (F3). That would also be reasonable; S26 is standing.
+- **Q75. Remote link.** **Recommended:** data only in v1, plus a field-service question: is Philips remote support
+  expected to be connected on these systems at all?
+  - Not chosen: `pcv_remote_link_lost` (low). Its 3 findings are one site on one day (T06, 08-21), and the 6
+    never-connected systems would be invisible to it or, with a looser rule, open forever.
+- **Q76. Tube or generator changed.** **Recommended:** build the event rule (rule 8, info), tested on synthetic
+  fixtures, since the history has no change.
+  - Not chosen: wait for a real change. There would still be nothing to test on.
+  - Not chosen: detect a change from a counter reset. Counters glitch to 0 for a day (5 times on one unit).
+  - Software version changes stay in the viewer's inventory, with no finding.
+- **Q77. Data only.** **Recommended:** the §12.3 list.
+- **Q78. Evaluated days.** **Recommended:** covered days, `full` and `partial`. A `no_data` day is not evaluated:
+  - it never resolves a finding;
+  - it never enters a baseline.
+
+  Partial counts can only be lower, so they can delay a trip, never cause one.
+  - Not chosen: `full` days only. Each system's last day is always `partial` (§9.6 P2-3), so findings would lag a day,
+    and the replay loses 2 findings at the history start.
+- **Q79. Late data.** **Recommended:** each run replays every system whose daily changed since the last findings run
+  and writes exactly the replay. "Replay = incremental" then holds by construction. A late export can move a past
+  finding, which is the point of Q37.
+  - Not chosen: GE's default mode, which evaluates the last 7 days, never changes a resolved row and reports drift.
+    28% of exports reach ≥ 3 days back, so drift would be routine.
+  - The replay is cheap: all 38 systems × 8 rules took ~4 s in the unoptimised evidence script.
+- **Q80. GE conventions.** **Recommended:**
+  - 14 evaluated quiet days for every rule;
+  - severity never falls;
+  - a system that stops sending keeps its findings as they were, with `data_through` shown (MRI F10). Not chosen:
+    resolving on staleness, which reads "stopped sending" as "fixed";
+  - all `customer_visible = false`;
+  - a field-service note, not code (below).
+- **Q81. Where the fold comes from.** **Recommended:** vendor GE's `insight/findings/state.js` and its two pure
+  dependencies byte-identical, with a checksum test, as `db.js`.
+  - Not chosen: requiring them across repos. That ties `/home/prod/hhm_rpp_philips` to the GE checkout's path and
+    version.
+  - Not chosen: a port of `step`. Two folds would drift.
+- **Q82. Catalog rows and the view: by migration.** **Recommended:** one `hhm_rpp_ge` migration with:
+  - the 8 `pcv_*` `finding_catalog` rows (as 010's metric rows, Q26);
+  - `api.philips_cv_findings_v` (`source = 'philips_cv'`, catalog labels; Q59), in the scope 011 opened.
+
+  The runtime never writes the catalog; `verify` checks catalog = registry.
+  - Not chosen: syncing the rows at run time, as GE CV and MRI do. The grant allows it, but that breaks Q26's one
+    writer and reviewed versions.
+- **Q83. The migration number.** **Recommended:** the next free number when it is built. Both this plan and the MRI
+  plan (§2 item 3, Q8, MRI-1 row) name `012`. Whichever reaches its review first takes 012, the other 013, and the
+  plan text says "next free".
+  - Not chosen: reserving 012 for MRI-1 now. MRI's Q1–Q10 are still open, and CV-4's migration is small.
+- **Q84. The stage.** **Recommended:** a findings step after derive in the CV-5 stage, behind its own switch,
+  `INSIGHT_PHILIPS_CV_FINDINGS_ENABLED` (absent = off). Order:
+  1. the first `--apply --replay` by hand;
+  2. `stage --rehearse`;
+  3. you enable the switch;
+  4. five clean days.
+
+  It does not start before CV-5's own five days close (§10.9).
+  - Not chosen: the existing switch. A findings rollback would stop extract and derive too.
+- **Q85. Instants.** `findings` needs `timestamptz` (`opened_at`, `resolved_at`, `window_*`, `last_evaluated`), and
+  Philips has only the device wall clock (no clock table, Q45; 10 NULL site zones, I6). **Recommended:** write the
+  wall-clock time labelled as UTC (`opened_at` = the device day's 00:00+00), with `data_through` and the evidence days
+  as the reference, and say so in the view comment. That is exact and reversible.
+  - Not chosen: the site's zone. 10 systems have none, and it would mix two clocks in one row.
+- **Q86. The viewer.** **Recommended:** a small CV-6b after the migration is applied:
+  - a findings panel per system, with first data day and `data_through`;
+  - an open-findings column in the fleet view, and ordering by it, replacing errors per covered day (§11.2 item 4);
+  - a "same day at this site" mark (Q72, §12.2).
+  - Not chosen: findings only in the view, with no page change. The fleet view would keep ordering by raw errors.
+
+**Field-service note** (adds to §5; not code):
+- S36's grid leakage since 09-10;
+- S27's daily generator exceptions;
+- S11 / S37 disk POST failures at every boot;
+- S12's 70000151 (missing images on a display, ~250 a day);
+- what 620000008 bursts mean (a network scanner?);
+- remote support on Avante-serviced systems (Q75);
+- whether "X-ray not possible" counts above 10 a day need service.
+
+### 12.6 Exit criteria (as GE CV §10.7, MRI §9.6)
+
+- **Locally:**
+  - `node --test` for rules: every rule's boundaries, the persistent variant, the event rule on synthetic changes;
+  - the vendored fold's checksums;
+  - as-of purity and preflight refusals;
+  - the evidence-string check;
+  - a masked fixture from prod (codes, dims and counts only) whose replay equals §12.2, any difference explained by new
+    data;
+  - local PG14 rehearsal:
+    - pass 2 = 0 changes;
+    - incremental runs = the replay;
+    - `verify-findings` = independent SQL;
+    - seeded `ge_ct` / `ge_cv` / `ge_mri` rows and catalog untouched;
+  - migration tests: exact objects, only `pcv_*` rows, the view filters `philips_cv`, earlier checksums unchanged,
+    `roundtrip`;
+  - one review closed.
+- **On prod** (you run each step):
+  - the migration applied, checked read-only;
+  - `findings --rehearse --replay` = the §12.2 list as of that day, differences explained;
+  - every medium / high finding explained by its codes and series;
+  - `--apply --replay`, then `verify-findings` PASS;
+  - the GE CT / CV / MRI verifiers and pages unchanged;
+  - the stage step: rehearse, enable, five clean days, replay = stored.
+
+### 12.7 Order of work
+
+1. You answer Q68–Q86.
+2. Build `insight/philips_cv/findings/` (vendored fold, rules, verify, fixture), the `OTHERS_SQL` scope, tests, local
+   rehearsal.
+3. The migration in `hhm_rpp_ge` (number by Q83): tests, PG14 rehearsal with `roundtrip`.
+4. One review of both, closed once findings converge.
+5. You apply the migration; I check it read-only. Then you pull Philips and run `findings --rehearse --replay`, then
+   `--apply --replay` and `verify-findings`.
+6. The stage step (Q84), after CV-5's five days: `stage --rehearse`, you enable, five clean days.
+7. CV-6b (Q86).
+
+I ask before every commit, in either repo.

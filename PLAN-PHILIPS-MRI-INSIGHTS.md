@@ -4,6 +4,8 @@
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
 collector folders. Evidence is in `~/philips_mri_evidence/` (README is the index).
 
+**Update (2026-12-11, read-only drafts):** **MRI-2a** code mapping drafted in `PLAN-PHILIPS-MRI-INSIGHTS-CODES.md`, Q11–Q25 open; it settles the material for Q4: `code_1`/`code_2` are process/thread ids, not codes; the recommended key is (subsystem, family) (codes plan §0, Q11). **MRI-1b** silent systems diagnosed in `REPORT-PHILIPS-MRI-SILENT-SYSTEMS.md` (for the collection owner): of the 31, 25 are switched off (`process_log`/`process_mag` false) or never set up but still in the parser config, 6 are live faults (2 scanners unreachable, 3 MMB copies frozen, 1 MMB unreachable); SME18368's 22 min is a missed DST change on the scanner. Evidence `mri2a/`, `mri1b/`.
+
 **In one paragraph:**
 - Philips MRI has two kinds of data. The **system log** (`logcurrent.log` → `log.philips_mri_logcurrent`) is very
   large, about 280 M rows and 80 GB a month. The **magnet data** (monitor `.dat` files, RMMU files, `STT_MAGNET.txt`
