@@ -22,15 +22,15 @@ triggered on a schedule, not a long-running service.
 
 | argv | what it does | status |
 | --- | --- | --- |
-| `PHILIPS_CT` | CT `.csv` parser (PCT-1b): spool → one transaction per snapshot (rows + `log.saved_files` receipt) | **live** — `:15/:45` |
-| `PHILIPS_CV` | CV eventlog parsing (CV-1b) + the Philips CV insight stage (off by default) | **live** — `:15/:45` |
-| `PHILIPS_MRI_MONITOR_1`–`5` | MRI monitor deltas (Redis size cursor) | **live** — `:15/:45` |
-| `PHILIPS_MRI_RMMU_1`–`5` | MRI rmmu history/magnet/cryogenic | **live** — `:15/:45` |
-| `PHILIPS_MRI_LOG_1`–`5` | MRI logcurrent (`--max-old-space-size=4096`) | **live** — `:15/:45` |
+| `PHILIPS_CT` | CT `.csv` parser (PCT-1b): spool → one transaction per snapshot (rows + `log.saved_files` receipt) | **live** — `:22/:52` |
+| `PHILIPS_CV` | CV eventlog parsing (CV-1b) + the Philips CV insight stage (off by default) | **live** — `:22/:52` |
+| `PHILIPS_MRI_MONITOR_1`–`5` | MRI monitor deltas (Redis size cursor) | **live** — `:23/:53` |
+| `PHILIPS_MRI_RMMU_1`–`5` | MRI rmmu history/magnet/cryogenic | **live** — `:24/:54` |
+| `PHILIPS_MRI_LOG_1`–`5` | MRI logcurrent (cron: `--max-old-space-size=2048`) | **live**: `_1` `:26/:56`, `_4` `:27/:57`, `_5` `:28/:58`. `_2` and `_3` are **commented out** since 2026-09-21 (see Schedule) |
 | `delete_old_files` | `log.saved_files` 48 h batched retention (advisory-locked) | **live** — `:05/:35` |
 | `PHILIPS_CT_REPLAY <dir>` | re-ingest a retained CT snapshot (`/state/retained/philips_ct/<SME>/<folder>`) | operator only — never scheduled |
 | `file_dt` | update file datetimes | **dead** — no cron entry, no runs in record; stays dead (standing decision) |
-| `reset_daily_system_totals` | daily totals reset | **dead** — no cron entry, no runs in record; stays dead |
+| `reset_daily_system_totals` | daily totals reset | **installed**: `0 0 * * *` in svc's crontab, runs nightly. This page used to call it dead; the owner hasn't confirmed which is intended |
 
 The `_1`–`_5` suffixes are run groups from `data_acquisition/on_boot_queries.js`
 (each family's boot query selects its systems). Incremental mechanism: Redis
@@ -38,21 +38,55 @@ keys per `<SME>.<file>` hold the last-read cursor (file size or line), advanced
 **after** a successful insert — overlapping runs of the same family would
 double-process, so cron entries must use `flock -n`.
 
-## Schedule (matt-teixeira's USER crontab — `crontab -l`)
+## Schedule (svc's crontab)
 
-**Deviation from Part 1, deliberate:** this app's schedule pre-dates the
-paradigm and lives in matt-teixeira's user crontab, like hhm_rpp_ge and
-incident-engine. Standing decision: existing user-crontab schedules are
-hardened **in place**; consolidation into the shared svc crontab is the
-separate follow-up data_acquisition BACKLOG 6f, not part of this migration.
+The schedule lives in **svc's crontab**, not matt-teixeira's user crontab
+(this section said otherwise until 2026-12-22). Only svc and root can read the
+crontab itself. ops-dashboard publishes a copy, refreshed every 5 minutes, at
+`/opt/run-logs/ops-dashboard/schedule/svc.crontab` (group docker); its
+"HHM_RPP_PHILIPS" blocks are the source of truth. Each entry `cd`s into
+`/opt/apps/hhm_rpp_philips` and runs `flock -n … docker compose run --rm -T
+app_tools …`, sending its output to `/opt/run-logs/hhm_rpp_philips/cron.*`.
 
-Current state (pre-cutover): 19 entries in the "PHILIPS RPP (preserved
-verbatim)" block — 18 read families at `15,45 * * * *` (sleep offsets 0–50 s)
-plus `delete_old_files` at `05,35`. They are **unhardened**: relative `docker`,
-`bash -lc "npm run …"` indirection, no `flock`, no `-T` (except the delete
-entry), no `.out` capture. Hardening lands at cutover with cadences and sleep
-offsets unchanged. Baseline (7 days to 2026-08-26): all 18 families at 322–323
-runs each — the schedule is live and healthy.
+| minutes (UTC) | entries (sleep offset) |
+| --- | --- |
+| `05,35` | `delete_old_files` |
+| `22,52` | `PHILIPS_CT` (0 s), `PHILIPS_CV` (30 s) |
+| `23,53` | `PHILIPS_MRI_MONITOR_1`–`5` (0/12/24/36/48 s) |
+| `24,54` | `PHILIPS_MRI_RMMU_1`–`5` (0/12/24/36/48 s) |
+| `26,56` / `27,57` / `28,58` | `PHILIPS_MRI_LOG_1` (0 s), `#LOG_2` (30 s) / `#LOG_3` (0 s), `LOG_4` (30 s) / `LOG_5` (0 s) |
+| `0 0 * * *` | `reset_daily_system_totals` |
+
+The run log agrees. Over the 7 days to 2026-12-22, every live read family
+ran 48 times a day, `USER_ID=svc`, at these minutes. The schedule has been in
+place since at least 2026-12-07 21:22 UTC; `util.app_run_logs` keeps about a
+month.
+
+- **LOG families: 2 GB heap, two per minute.** The crontab runs them with
+  `--max-old-space-size=2048`. The `npm run philips_mri_log_*` scripts in
+  `package.json` still say 4096, and cron doesn't use them.
+- **`PHILIPS_MRI_LOG_2` and `_3` are commented out (since 2026-09-21
+  15:10 UTC).** Their first run on this host must parse SME01404 (245 MB) and
+  SME01405 (214 MB) whole. LOG_2 ran out of heap at 2 GB, and LOG_3 used up
+  host memory and was killed. They come back only after one of two things:
+  the app seeds a missing cursor at the current file size (code change plus a
+  release), or a one-off warm-up run with more memory.
+
+**Cron locks.** Each job runs under `flock -n /tmp/hhm_rpp_philips.<job>.lock`
+(lowercase npm-script name, e.g. `philips_ct`, `delete_old_db_files`). The
+locks are `svc:svc 664` in sticky `/tmp`. As another user, plain `flock -n
+<file> cmd` fails with "Permission denied" (exit 66) and the command never
+runs. To hold a lock for a dev smoke run, open it read-only on a file
+descriptor:
+
+```bash
+( flock -n 9 || exit 75
+  RUN_USER=<you> docker compose run --rm -T -e DRY_RUN=1 app_tools node index.js PHILIPS_CV
+) 9< /tmp/hhm_rpp_philips.philips_cv.lock
+```
+
+Run smoke tests clear of the minutes above, and check them in
+`util.app_run_logs` first, since they can change.
 
 ## KNOWN WARTS (deliberate — do not "fix" casually)
 
@@ -80,10 +114,10 @@ runs each — the schedule is live and healthy.
   and nothing reads `VNS3_*`. They stay as an operator reference. Do not
   uncomment the `PG_*` block: with `PGHOST` unset, pg-pool's fallback would
   silently point runs at the Azure host.
-- **`:15/:45` container pileup.** CT + CV + the five MONITOR entries share
-  second 0 of the minute (7 containers at once, then rmmu/log staggered 5–50 s
-  behind). Pre-existing behavior, works, left unchanged at cutover
-  (minimal-change hardening — owner-approved 2026-08-26).
+- **No more `:15/:45` container pileup.** Under the old user-crontab
+  schedule, CT, CV and the five MONITOR jobs all started at second 0 of the
+  minute. The svc schedule starts jobs one at a time, about 12 s apart (see
+  Schedule).
 - Museum code retained pending post-cutover cleanup (deferred by decision,
   needs per-item sign-off): `utils/vpn/`, `utils/config-processor/`,
   `utils/units/`, non-philips SQL under `utils/db/sql/`,
