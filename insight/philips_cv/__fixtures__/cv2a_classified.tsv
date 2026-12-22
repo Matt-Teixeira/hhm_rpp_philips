@@ -1,0 +1,1063 @@
+error_type	category	code	tmpl	cat	group	rule	facts
+Error	Acquisition	510016411	Programming error: Database read error	error	acquisition	code	pcv.error:510016411
+Error	Acquisition	510020500	Application error: XRayGenerator failed to prepare for Acquisition.	error	acquisition	code	pcv.error:510020500
+Error	Acquisition	510032770	X-ray not possible	error	acquisition	named	pcv.error:510032770,pcv.xray_not_possible
+Error	Acquisition	510610010	Device programming failure: X-ray Generator	error	acquisition	code	pcv.error:510610010
+Error	Acquisition	510610011	Device programming failure: X-Ray Generator	error	acquisition	code	pcv.error:510610011
+Error	Acquisition	510610014	Xper Validation failure	error	acquisition	code	pcv.error:510610014
+Error	Acquisition	510610015	Validation of override failure	error	acquisition	code	pcv.error:510610015
+Error	Acquisition	510610100	Programming error: device programming error	error	acquisition	code	pcv.error:510610100
+Error	Acquisition	510640011	PulsFluo PlugIn: Application error: Programming XRay-Generator failed	error	acquisition	code	pcv.error:510640011
+Error	Acquisition	510999900	Programming error: process terminated due to a fatal exception.	error	acquisition	code	pcv.error:510999900
+Error	Acquisition	510999901	Programming error: unspecified exception.	error	acquisition	code	pcv.error:510999901
+Error	Acquisition	510999909	Programming error: COM method failed.	error	acquisition	code	pcv.error:510999909
+Error	Archiving and Networking	570000019	Archiving configuration problem.	error	connectivity	named	pcv.error:570000019,pcv.connectivity:archive_config
+Error	Archiving and Networking	570000003	Application error: Connect with Repository failed	error	connectivity	code	pcv.error:570000003
+Error	Archiving and Networking	570000015	Archiving Job Completed.	error	connectivity	code	pcv.error:570000015
+Error	Archiving and Networking	570000016	Archiving Job Failed.	error	connectivity	named	pcv.error:570000016,pcv.connectivity:archive_job_failed
+Error	Automation	610029912	Programming error: COM server not available.	error	software	code	pcv.error:610029912
+Error	Beam Limitation	590009912	Programming error: COM server not available.	error	mechanics	code	pcv.error:590009912
+Error	Collimator	40000006	Application error : Collimator Wedge hardware or mechanics defect	error	mechanics	code	pcv.error:40000006
+Error	Collimator	40000008	Application error : Collimator Dose Measurement Device hardware or mechanics defect	error	mechanics	code	pcv.error:40000008
+Error	Collimator	40000152	Application error : CollimatorDriver AEP Area is not available	error	mechanics	code	pcv.error:40000152
+Error	Collimator	40000154	Application error : CollimatorDriver Right Wedge Area is not available	error	mechanics	code	pcv.error:40000154
+Error	Collimator	40000159	Application error : CollimatorDriver Iris Area is not available	error	mechanics	code	pcv.error:40000159
+Error	Collimator	40009912	Programming error: COM server not available.	error	mechanics	code	pcv.error:40009912
+Error	Collimator	40009930	POST Frontal Collimator Failed	error	mechanics	code	pcv.error:40009930
+Error	CWIS	770010003	Network Connectivity check failed.	error	connectivity	code	pcv.error:770010003
+Error	Data Model Translator	670009900	Programming error: process terminated due to a fatal exception.	error	connectivity	code	pcv.error:670009900
+Error	Field Service	620000001	Base.Job.Performer.performer: Abnormal Termination. Abort requested. .StackTrace .   at Philips.PmsMip.Private.Base.Job.	error	service	code	pcv.error:620000001
+Error	Field Service	620000002	Services.Config.REPOSITORYCONNECTION: init() failed .StackTrace .   at Philips.PmsMip.Private.Base.Utilities.BootStrappi	error	service	code	pcv.error:620000002
+Error	Field Service	620000003	Base.FileRepository.FILE_ACCESS: Error in makeBackup() from F:\PandA\SetupRegistryPbl#.xml to F:\PandA\SetupRegistryPbl#	ignore	service	ignore	
+Error	Field Service	620000005	Services.SystemController.Utilities.SCAPPLICATION: Creation of SystemMonitor failed. Check configuration.	error	service	code	pcv.error:620000005
+Error	Field Service	620000006	Connectivity.Repository.Performer.IMAGETRANSFER: Error 'The dataobject can not be pushed. Object reference not set to an	error	service	code	pcv.error:620000006
+Error	Field Service	620000008	Connectivity.Dicom.Access.DUL_VIOLATION: DICOM violation: can't handle this large PDU sizes .StackTrace .   at Philips.P	error	service	named	pcv.error:620000008,pcv.connectivity:dicom_protocol_violation
+Error	Field Service	620000013	Connectivity.Dicom.Access.STATE: ARTIM Timeout. Association disconnected .StackTrace .   at Philips.PmsMip.Private.Conne	error	service	named	pcv.error:620000013,pcv.connectivity:storage_commit_failed
+Error	Field Service	620010001	The DBISCONSISTENCYTEST was executed and had result Failure	error	service	code	pcv.error:620010001
+Error	Field Service	620110000	Acquisition Error	error	service	code	pcv.error:620110000
+Error	Field Service	620160008	Failure operating the acquisition hand/foot switch	error	service	code	pcv.error:620160008
+Error	FlexVision	850000000	FlexVision Monitoring (FlexVision PC : Connectivity to Host) : FAILED Host PC is not reachable	error	imaging	code	pcv.error:850000000
+Error	FlexVision	850000005	Error: NonRecoverable: Failed to create SnapshotDBStore object  StackTrace     at Philips.PmsComp.AUI.Cockpit.Private.Sn	error	imaging	code	pcv.error:850000005
+Error	Gen Can	750000002	Generic CAN Interface non recoverable error	error	generator	code	pcv.error:750000002
+Error	Geometry	60000011	Application error : Unable to communicate with GeoIPC. SID is unknown and no movements are available.	error	mechanics	code	pcv.error:60000011
+Error	Geometry	60009930	POST Larc FD EXT Failed	error	mechanics	code	pcv.error:60009930
+Error	Geometry	63000000	Programming error:  GECO #F# .\ad#_sg.c## TNT_TOS:Unknown tsk name	error	mechanics	code	pcv.error:63000000
+Error	Geometry	63000238	Application error: POST failed: LARC_CN>, power relais test	error	mechanics	code	pcv.error:63000238
+Error	Geometry	63000306	Application error: Bodyguard POST failed	error	mechanics	code	pcv.error:63000306
+Error	Geometry	63000318	Application error: Detector collision switch INACTIVE at position #	error	mechanics	code	pcv.error:63000318
+Error	Geometry	63000325	Application error: ENMV_at_startup_HIGH	error	mechanics	code	pcv.error:63000325
+Error	Geometry	63000329	Application error: Error on DetectorLateral movement	error	mechanics	code	pcv.error:63000329
+Error	Geometry	63001017	Application error: SynqNet failure	error	mechanics	code	pcv.error:63001017
+Error	Geometry	63001052	Application error: Motion controller: Negative position limit reached	error	mechanics	code	pcv.error:63001052
+Error	Geometry	63001126	Application error: Motor assembly error [axis=TableHeight]	error	mechanics	code	pcv.error:63001126
+Error	Geometry	63001133	Application error: Power from GIB to [unit=Table], [status=off]	error	mechanics	code	pcv.error:63001133
+Error	Graphical UI	650000049	Error on Xper module	error	software	code	pcv.error:650000049
+Error	Graphical UI	650000050	Error in Xper module Service	error	software	code	pcv.error:650000050
+Error	Graphical UI	650000058	Config assist related Error	error	software	code	pcv.error:650000058
+Error	Graphical UI	650018104	Programming error: COM server not available.	error	software	code	pcv.error:650018104
+Error	Graphical UI	650119912	Programming error: COM server not available.	error	software	code	pcv.error:650119912
+Error	Graphical UI	650139912	Programming error: COM server not available.	error	software	code	pcv.error:650139912
+Error	Graphical UI	650409900	Programming error: process terminated due to a fatal exception.	error	software	code	pcv.error:650409900
+Error	Graphical UI	650409901	Programming error: unspecified exception.	error	software	code	pcv.error:650409901
+Error	Image Detector	50000020	Image Detection configuration required	error	detector	code	pcv.error:50000020
+Error	Image Detector	50001008	Connection lost with FD Controller	error	detector	code	pcv.error:50001008
+Error	Image Detector	50005078	Command to FD Controller failed	error	detector	code	pcv.error:50005078
+Error	Image Detector	50005091	Please configure MAC addresses of FD Controllers	error	detector	code	pcv.error:50005091
+Error	Image Detector	50005093	Overall FD POST failed	error	detector	code	pcv.error:50005093
+Error	Image Detector	50009912	Programming error: COM server not available.	error	detector	code	pcv.error:50009912
+Error	Image Detector	53230001	FD Controller: The PowerOn Selftest of the FD controller failed	error	detector	code	pcv.error:53230001
+Error	Image Processor	70000003	POST "Frontal IP-PC" Done/Failed	error	imaging	named	pcv.error:70000003,pcv.ippc:post_other
+Error	Image Processor	70000003	POST "Frontal IP-PC Image disk #" Done/Failed	error	imaging	named	pcv.error:70000003,pcv.ippc:post_disk
+Error	Image Processor	70000102	Application Error	error	imaging	code	pcv.error:70000102
+Error	Image Processor	70000115	no Hospital network connection with Host	error	imaging	code	pcv.error:70000115
+Error	Image Processor	70000118	no network connection Image Detection - IPPC	error	imaging	code	pcv.error:70000118
+Error	Image Processor	70000119	Image Disk Error	error	imaging	named	pcv.error:70000119,pcv.ippc:image_disk
+Error	Image Processor	70000123	Image Disk Error (Write Error)	error	imaging	named	pcv.error:70000123,pcv.ippc:image_disk
+Error	Image Processor	70000131	Inconsistent Image Store	error	imaging	code	pcv.error:70000131
+Error	Image Processor	70000135	One or more of the subsystems IP depends on is not correctly installed	error	imaging	code	pcv.error:70000135
+Error	Image Processor	70000140	PC hardware Error	error	imaging	named	pcv.error:70000140,pcv.ippc:pc_hardware
+Error	Image Processor	70000141	OS Disk Error	error	imaging	named	pcv.error:70000141,pcv.ippc:os_disk
+Error	Image Processor	70000145	One or more POSTs failed	error	imaging	named	pcv.error:70000145,pcv.ippc:post_failed
+Error	Image Processor	70000146	Image Processing malfunction	error	imaging	code	pcv.error:70000146
+Error	Image Processor	70000148	Corrupted images received from image detection	error	imaging	code	pcv.error:70000148
+Error	Image Processor	70000149	Image Processing malfunction	error	imaging	code	pcv.error:70000149
+Error	Image Processor	70000150	Image Processing malfunction (Missing image(s) on view Display Device)	error	imaging	code	pcv.error:70000150
+Error	Image Processor	70000151	Image Processing malfunction (Missing image(s) on #K# Display Device)	error	imaging	code	pcv.error:70000151
+Error	Image Processor	70000152	No network connection IPPC-Real time link application	error	imaging	code	pcv.error:70000152
+Error	Image Processor	70000159	Programming Error	error	imaging	code	pcv.error:70000159
+Error	Image Processor	70049930	POST POST Frontal HIB Failed	error	imaging	named	pcv.error:70049930,pcv.ippc:post_failed
+Error	IPISLib	530010001	Programming Error: Processing Error	error	imaging	code	pcv.error:530010001
+Error	LabVIEW		LabVIEW information:  Error: # "Not Found" for "national instruments/ni-rpc/interface/eadfc#d-#e#f-#b-#-#ccef#f#", file 	error	os	os_severity	pcv.error:os:LabVIEW
+Error	McAfee Solidifier		McAfee Solidifier prevented an attempt to modify file 'C:\temp\vhw#yigh.dll' by process C:\Program Files\Philips Medical	ignore	os	ignore_source	
+Error	Misc. IO	100019930	POST MPDUPost Failed	error	power_io	code	pcv.error:100019930
+Error	Misc. IO	100060103	Service error: Connection with GPDU lost	error	power_io	code	pcv.error:100060103
+Error	Misc. IO	100060111	Service error: initialization of communication with gPDU failed	error	power_io	code	pcv.error:100060111
+Error	Misc. IO	100062729	Service error: voltage error on output #V# bank-A R-cab	error	power_io	code	pcv.error:100062729
+Error	Misc. IO	100062730	Service error: voltage error on output #V# bank-B R-cab	error	power_io	code	pcv.error:100062730
+Error	Misc. IO	100062731	Service error: voltage error on output #V# bank-C R-cab	error	power_io	code	pcv.error:100062731
+Error	Misc. IO	100062732	Service error: voltage error on output #V# bank-D R-cab	error	power_io	code	pcv.error:100062732
+Error	Misc. IO	100062733	Service error: voltage error on output #V# bank-E R-cab	error	power_io	code	pcv.error:100062733
+Error	Misc. IO	100062734	Service error: voltage error on output #V# bank-G R-cab	error	power_io	code	pcv.error:100062734
+Error	Misc. IO	100062735	Service error: voltage error on output #V# bank-A R-cab	error	power_io	code	pcv.error:100062735
+Error	Misc. IO	100062736	Service error: voltage error on output #V# bank-B R-cab	error	power_io	code	pcv.error:100062736
+Error	Misc. IO	100062741	Service error: voltage error on output #V# bank-A R-cab	error	power_io	code	pcv.error:100062741
+Error	Misc. IO	100062742	Service error: voltage error on output #V# bank-B R-cab	error	power_io	code	pcv.error:100062742
+Error	Misc. IO	100062743	Service error: voltage error on output #V# bank-A R-cab	error	power_io	code	pcv.error:100062743
+Error	.NET Runtime		.NET Runtime version <ip> - Fatal Execution Engine Error (#A#BD#A) (#)	error	os	os_severity	pcv.error:os:.NET Runtime
+Error	Non-Graphical UI	660009900	Programming error: process terminated due to a fatal exception.	error	software	code	pcv.error:660009900
+Error	Non-Graphical UI	660009901	Programming error: unspecified exception.	error	software	code	pcv.error:660009901
+Error	Non-Graphical UI	660020012	Programming error: a function call failed	error	software	code	pcv.error:660020012
+Error	Non-Graphical UI	660050012	Programming error: a function call failed	error	software	code	pcv.error:660050012
+Error	Patient and Beam pos.	580009912	Programming error: COM server not available.	error	mechanics	code	pcv.error:580009912
+Error	PC-Infrastructure	730020000	Application error: license checking failed.	ignore	software	ignore	
+Error	PC-Infrastructure	730999900	Programming error: process terminated due to a fatal exception.	error	software	code	pcv.error:730999900
+Error	PC-Infrastructure	730999901	Programming error: unspecified exception.	error	software	code	pcv.error:730999901
+Error	PC-Infrastructure	730999902	Programming error: structured exception.	error	software	code	pcv.error:730999902
+Error	PC-Infrastructure	730999903	Programming error: precondition violation.	error	software	code	pcv.error:730999903
+Error	PC-Infrastructure	730999904	Programming error: postcondition violation.	error	software	code	pcv.error:730999904
+Error	PC-Infrastructure	730999909	Programming error: COM method failed.	error	software	code	pcv.error:730999909
+Error	PC-Infrastructure	730999912	Programming error: COM server not available.	error	software	code	pcv.error:730999912
+Error	Reviewing	520010003	Programming Error	error	imaging	code	pcv.error:520010003
+Error	Reviewing	520010110	Programming Error: Illegal Image Selection	error	imaging	code	pcv.error:520010110
+Error	Reviewing	520019912	Programming error: COM server not available.	error	imaging	code	pcv.error:520019912
+Error	RIS Interface	680000010	DICOM Association	error	connectivity	named	pcv.error:680000010,pcv.connectivity:dicom_assoc_error
+Error	SCardSvr		A device attached to the system is not functioning.� HID Global OMNIKEY # Smart Card Reader #� TRANSMIT	error	os	os_severity	pcv.error:os:SCardSvr
+Error	ServApps	830010008	An Exception occurred in AuthorizationHandler()	error	remote_service	code	pcv.error:830010008
+Error	Service Control Manager		CAHost� #� #� #� Restart the service	error	os	os_severity	pcv.error:os:Service Control Manager
+Error	Session Manager	760060052	Programming error: Service startup failed	error	software	code	pcv.error:760060052
+Error	Session Manager	760060100	Internal software error	error	software	code	pcv.error:760060100
+Error	sshd		sshd: PID #: fatal: no hostkey alg	ignore	os	ignore_source	
+Error	UI Devices	80010014	SIB GENCAN error	error	power_io	code	pcv.error:80010014
+Error	VNC Server		UpdateNotificationCertificate: Invalid certificate: SSL Error: Certificate expired	ignore	os	ignore_source	
+Error	X-Ray control	20000002	X-ray tube has to be adapted	error	generator	named	pcv.error:20000002,pcv.generator_fault:tube_adaptation_required
+Error	X-Ray control	20000003	Timeout establishing connection with the Generator	error	generator	code	pcv.error:20000003
+Error	X-Ray control	20000008	Reduced performance detected	error	generator	code	pcv.error:20000008
+Error	X-Ray Generator	10000007	Generator exception occurred	error	generator	named	pcv.error:10000007,pcv.generator_fault:generator_exception
+Error	X-Ray Generator	10008854	Application Error: Generator exception occurred	error	generator	code	pcv.error:10008854
+Error	X-Ray Generator	10008974	Application Error: Generator exception occurred	error	generator	named	pcv.error:10008974,pcv.generator_fault:generator_exception
+Error	X-Ray Generator	10027288	Application Error: Generator exception occurred	error	generator	code	pcv.error:10027288
+Error	X-Ray Generator	10112091	XSC: CLM flow switch opened	error	generator	code	pcv.error:10112091
+Error	X-Ray Generator	10112154	XSC: Invalid EN_X_C status from PoInt	error	generator	code	pcv.error:10112154
+Error	X-Ray Generator	10130204	MIU: Phase fault	error	generator	named	pcv.error:10130204,pcv.generator_fault:miu_phase
+Error	X-Ray Generator	10130209	MIU: Short circuit on rail voltage output to PoInt	error	generator	code	pcv.error:10130209
+Error	X-Ray Generator	10131211	PoInt: HV symmetric fault	error	generator	code	pcv.error:10131211
+Error	X-Ray Generator	10131358	PoInt: Resonance frequency too high	error	generator	code	pcv.error:10131358
+Error	X-Ray Generator	10134204	ADU: Undervoltage on ADU rail voltage	error	generator	named	pcv.error:10134204,pcv.generator_fault:adu_undervoltage
+Error	X-Ray Generator		Technical Event ID:   #�Description: �Channel Identification: Image Channel Frontal�Module: C:\Program Files\PMS\Fusion\	error	generator	os_severity	pcv.error:os:X-Ray Generator
+Information	Acquisition	510000193	kV = #.# mA = #.# ms = #.# Framerate = #.# Exposure count = # Requested Dose = #.# nG Cum. AreaDose = #.# Cum. SkinDose 	event	acquisition	tail	pcv.event:510000193
+Information	Acquisition	510000194	Last Fluo kV = #.# Last Fluo mA = #.# Last Fluo ms = #.# Framerate = #.# Entrance Doserate Limit = #.# Calculated Object	event	acquisition	tail	pcv.event:510000194
+Information	Acquisition	510004097	Acquisition startup completed	event	acquisition	tail	pcv.event:510004097
+Information	Acquisition	510008333	User output: Waiting for external service to become operational	event	acquisition	tail	pcv.event:510008333
+Information	Acquisition	510017385	User input: examination (re)selected	event	acquisition	tail	pcv.event:510017385
+Information	Acquisition	510017386	User input: application (re)selected	event	acquisition	tail	pcv.event:510017386
+Information	Acquisition	510017387	User input: procedure (re)selected	event	acquisition	tail	pcv.event:510017387
+Information	Acquisition	510018385	User output : # minutes fluo buzzer activated	utilization	acquisition	info	
+Information	Acquisition	510018386	User output : High dose fluo buzzer activated	event	acquisition	tail	pcv.event:510018386
+Information	Acquisition	510019385	Examination selection completed	event	acquisition	tail	pcv.event:510019385
+Information	Acquisition	510019386	Application selection completed	event	acquisition	tail	pcv.event:510019386
+Information	Acquisition	510019387	Procedure selection completed	event	acquisition	tail	pcv.event:510019387
+Information	Acquisition	510019388	Fluo flavour selection completed	trace	acquisition	info	
+Information	Acquisition	510020389	Cumulative dose values	event	acquisition	tail	pcv.event:510020389
+Information	Acquisition	510020523	Write errors : no storage possible	event	acquisition	tail	pcv.event:510020523
+Information	Acquisition	510020540	ExaminationID = <id> ApplicationGroupName = Cardio ClarityIQ Application name = Cardiac ClarityIQ #.# fps Application ID	utilization	acquisition	info	pcv.procedure:Cardiac ClarityIQ #.# fps
+Information	Acquisition	510020540	ExaminationID = <id> ApplicationGroupName = Cardio Clarity Application name = Cardiac ClarityIQ #.# fps_Classic Applicat	utilization	acquisition	info	pcv.procedure:unknown
+Information	Acquisition	510020540	ExaminationID = <id> ApplicationGroupName = Head/Vascular ClarityIQ Application name = Head ClarityIQ Application ID = #	utilization	acquisition	info	pcv.procedure:Head ClarityIQ
+Information	Acquisition	510020540	ExaminationID = <id> ApplicationGroupName = Cardio Clarity Application name = Special Procedures Application ID = # Proc	utilization	acquisition	info	pcv.procedure:Special Procedures
+Information	Acquisition	510020540	ExaminationID = <id> ApplicationGroupName = Head/Vascular ClarityIQ Application name = Thorax ClarityIQ Application ID =	utilization	acquisition	info	pcv.procedure:Thorax ClarityIQ
+Information	Acquisition	510020540	Application name = Head Application ID = # Procedure name = Cerebral #fps Procedure ID = # Total number of images = # An	utilization	acquisition	info	pcv.procedure:Head
+Information	Acquisition	510020540	Application name = Abdomen Application ID = # Procedure name = Abdomen frontal #fps Procedure ID = # Total number of ima	utilization	acquisition	info	pcv.procedure:Abdomen
+Information	Acquisition	510020540	Application name = Cardiac EP Application ID = # Procedure name = Exposure #.# fps #% Procedure ID = # Total number of i	utilization	acquisition	info	pcv.procedure:Cardiac EP
+Information	Acquisition	510020540	Application name = _FS_FSCSys_DoseTestAndFastDoseCalibration_DigitalCine Application ID = # Procedure name = _FS_FSCSys_	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_DoseTestAndFastDoseCalibration_DigitalCine
+Information	Acquisition	510020540	Application name = _FS_FSCSys_DoseTestAndFastDoseCalibration_PulsedFluorokVManual Application ID = # Procedure name = _F	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_DoseTestAndFastDoseCalibration_PulsedFluorokVManual
+Information	Acquisition	510020540	Application name = _FS_FSCSys_EDLVerification# Application ID = # Procedure name = FSCSys_NotUsed Procedure ID = # Total	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_EDLVerification#
+Information	Acquisition	510020540	Application name = _FS_FSCSys_EnergyAndSignalFlow#Test Application ID = # Procedure name = FSCSys_EnergyAndSignalFlow#Te	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_EnergyAndSignalFlow#Test
+Information	Acquisition	510020540	Application name = _FS_FSCSys_EnergyAndSignalFlow#Test_Phase#_DigitalCine Application ID = # Procedure name = FSCSys_Ene	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_EnergyAndSignalFlow#Test_Phase#_DigitalCine
+Information	Acquisition	510020540	Application name = _FS_FSCSys_EnergyAndSignalFlow#Test_Phase#_PulsedFluoro Application ID = # Procedure name = FSCSys_En	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_EnergyAndSignalFlow#Test_Phase#_PulsedFluoro
+Information	Acquisition	510020540	Application name = _FS_FSCXGN_EDLCalibration Application ID = # Procedure name = _FS_FSCXGN_EDLCalibration Procedure ID 	utilization	acquisition	info	pcv.procedure:_FS_FSCXGN_EDLCalibration
+Information	Acquisition	510020540	Application name = _FS_FSCXGN_ManualTest Application ID = # Procedure name = _FS_FSCXGN_Manual#Factor_SF Procedure ID = 	utilization	acquisition	info	pcv.procedure:_FS_FSCXGN_ManualTest
+Information	Acquisition	510020540	Application name = _FS_FSCXGN_TubeYieldCalibration Application ID = # Procedure name = _FS_FSCXGN_TubeYieldCalibration_#	utilization	acquisition	info	pcv.procedure:_FS_FSCXGN_TubeYieldCalibration
+Information	Acquisition	510020540	Application name = Cardiac Application ID = # Procedure name = Left Coronary # fps Procedure ID = # Total number of imag	utilization	acquisition	info	pcv.procedure:Cardiac
+Information	Acquisition	510020540	Application name = _FS_FSCID_EXPOSED_RAW_IMAGES_# Application ID = # Procedure name = _FS_FSCID_Manual#Factor Procedure 	utilization	acquisition	info	pcv.procedure:_FS_FSCID_EXPOSED_RAW_IMAGES_#
+Information	Acquisition	510020540	ExaminationID = <id> ApplicationGroupName = Cardio ClarityIQ Application name = Cardiac Special Application ID = # Proce	utilization	acquisition	info	pcv.procedure:Cardiac Special
+Information	Acquisition	510020540	Application name = CO# Specials Application ID = # Procedure name = Abdomen CO# #fps Procedure ID = # Total number of im	utilization	acquisition	info	pcv.procedure:CO# Specials
+Information	Acquisition	510020540	Application name = Peripheral Application ID = # Procedure name = Arm #fps Procedure ID = # Total number of images = # A	utilization	acquisition	info	pcv.procedure:Peripheral
+Information	Acquisition	510020540	Application name = Peripheral Special Application ID = # Procedure name = Upper Leg #fps Procedure ID = # Total number o	utilization	acquisition	info	pcv.procedure:Peripheral Special
+Information	Acquisition	510020540	Application name = Thorax Application ID = # Procedure name = Lungs #fps Procedure ID = # Total number of images = # Ang	utilization	acquisition	info	pcv.procedure:Thorax
+Information	Acquisition	510020540	Application name = Thorax #D Application ID = # Procedure name = Lungs #fps Procedure ID = # Total number of images = # 	utilization	acquisition	info	pcv.procedure:Thorax #D
+Information	Acquisition	510020540	ExaminationID = <id> ApplicationGroupName = Vascular Body ClarityIQ Application name = Abdomen ClarityIQ Application ID 	utilization	acquisition	info	pcv.procedure:Abdomen ClarityIQ
+Information	Acquisition	510020540	Application name = Biosense Carto EP Application ID = # Procedure name = Exposure #.# fps #% Procedure ID = # Total numb	utilization	acquisition	info	pcv.procedure:Biosense Carto EP
+Information	Acquisition	510020540	Application name = Cardiac Fluoro #.# fps Application ID = # Procedure name = Left Coronary # fps (Low) Procedure ID = #	utilization	acquisition	info	pcv.procedure:Cardiac Fluoro #.# fps
+Information	Acquisition	510020540	Application name = Cardiac Fluoro # fps Application ID = # Procedure name = Left Coronary # fps (Low) Procedure ID = # T	utilization	acquisition	info	pcv.procedure:Cardiac Fluoro # fps
+Information	Acquisition	510020540	Application name = Biosense Carto EP ECO Application ID = # Procedure name = EP #.# fps normal dose Procedure ID = # Tot	utilization	acquisition	info	pcv.procedure:other
+Information	Acquisition	510020540	Application name = Cardiac ECO Dose Application ID = # Procedure name = Left Coronary # fps ECO Procedure ID = # Total n	utilization	acquisition	info	pcv.procedure:Cardiac ECO Dose
+Information	Acquisition	510020540	Application name = Peripheral ClarityIQ Application ID = # Procedure name = Arm #fps #% Procedure ID = # Total number of	utilization	acquisition	info	pcv.procedure:Peripheral ClarityIQ
+Information	Acquisition	510020540	ExaminationID = <id> ApplicationGroupName = Head/Vascular ClarityIQ Application name = Head #D Application ID = # Proced	utilization	acquisition	info	pcv.procedure:Head #D
+Information	Acquisition	510020541	X-Ray duration Exposure: #.#	utilization	acquisition	info	pcv.exposure_run
+Information	Acquisition	510020541	X-Ray started at: #:#:#.#	utilization	acquisition	info	pcv.run
+Information	Acquisition	510020541	X-Ray stopped at: #:#:#.#	utilization	acquisition	info	
+Information	Acquisition	510021388	Low load fluo activate	event	acquisition	tail	pcv.event:510021388
+Information	Acquisition	510021389	Low load fluo inactive	event	acquisition	tail	pcv.event:510021389
+Information	Acquisition	510021390	System ready for exposure x-ray acquisition	trace	acquisition	info	
+Information	Acquisition	510021391	System not ready for exposure x-ray acquisition	trace	acquisition	info	
+Information	Acquisition	510021393	System ready for fluoroscopy x-ray acquisition	trace	acquisition	info	
+Information	Acquisition	510021394	System not ready for fluorscopy x-ray acquisition	trace	acquisition	info	
+Information	Acquisition	510021402	Application = Cardiac #.# fps (#)	utilization	acquisition	info	
+Information	Acquisition	510028688	Applied tube protection	utilization	acquisition	info	
+Information	Acquisition	510028691	Applied tube protection	event	acquisition	tail	pcv.event:510028691
+Information	Acquisition	510028873	User output: TubeOverload buzzer activated	event	acquisition	tail	pcv.event:510028873
+Information	Acquisition	510028874	User output: TubeOverload buzzer deactivated	event	acquisition	tail	pcv.event:510028874
+Information	Acquisition	510029073	Injector control state changed	event	acquisition	tail	pcv.event:510029073
+Information	Acquisition	510029173	After run data	trace	acquisition	info	
+Information	Acquisition	510029174	Tube yield	telemetry	acquisition	info	
+Information	Acquisition	510029175	EDL factor	event	acquisition	tail	pcv.event:510029175
+Information	Acquisition	510610018	Last run kV = #.# Last run mA = #.# Last run ms = #.# Calculated ObjectThickness = #.# Fluo Requested Dose = #.# nG Fluo	utilization	acquisition	info	
+Information	Acquisition	510610101	#-factor technique values are limited and deviate from requested values: DccakV: #.# (wanted: #.#), DccamA: #.# (wanted:	event	acquisition	tail	pcv.event:510610101
+Information	Acquisition	510900000	PERF_EVENT: Start Fluoro Request	trace	acquisition	info	
+Information	Acquisition	510900001	PERF_EVENT: Start Resources for X-Ray	trace	acquisition	info	
+Information	Acquisition	510900002	PERF_EVENT: Stop Fluoro Request	trace	acquisition	info	
+Information	Acquisition	510900003	PERF_EVENT: Notify Viewing	trace	acquisition	info	
+Information	Acquisition	510900004	PERF_EVENT: Start Exposure Request	trace	acquisition	perf_event	
+Information	Acquisition	510900005	PERF_EVENT: Stop Exposure Request	trace	acquisition	perf_event	
+Information	Acquisition	510900006	PERF_EVENT: Start SelectExposureChannel	trace	acquisition	perf_event	
+Information	Acquisition	510900007	PERF_EVENT: Stop SelectExposureChannel	trace	acquisition	perf_event	
+Information	Acquisition	510900008	PERF_EVENT: Fluo Flavour Selection Request	trace	acquisition	perf_event	
+Information	Acquisition	510900009	PERF_EVENT: RFS Selection Request	trace	acquisition	perf_event	
+Information	Acquisition	510900010	PERF_EVENT: Resume Fluoro Session	trace	acquisition	perf_event	
+Information	Acquisition	510900011	PERF_EVENT: EPX Selection Completed	trace	acquisition	perf_event	
+Information	Acquisition	510999920	User msg: Exposure preparation failed. Please retry	noise	acquisition	info	pcv.user_msg:fault
+Information	Acquisition	510999920	User msg: Free disk space # (#) images	noise	acquisition	info	
+Information	Acquisition	510999920	User msg: Exposure not possible: Emergency power active	noise	acquisition	info	pcv.user_msg:xray_not_possible
+Information	Acquisition	510999921	Command: ResetFluoBuzzer	noise	acquisition	info	
+Information	Acquisition	510999921	Command: StartFluoroscopy	noise	acquisition	info	pcv.fluoro_start
+Information	Archiving and Networking	570000009	Archiving Server started	event	connectivity	tail	pcv.event:570000009
+Information	Archiving and Networking	570000013	No images selected for this job	trace	connectivity	info	
+Information	Archiving and Networking	570000015	Archiving Job Completed.	utilization	connectivity	info	
+Information	Archiving and Networking	570000016	Archiving Job Failed.	event	connectivity	named	pcv.connectivity:archive_job_failed
+Information	Archiving and Networking	570000020	Initialize job queue	event	connectivity	tail	pcv.event:570000020
+Information	Archiving and Networking	570000021	Execution of job started.	trace	connectivity	info	
+Information	Archiving and Networking	570000023	Auto push to workstation is skipped.	trace	connectivity	info	
+Information	Archiving and Networking	570000024	Archiving configuration data	trace	connectivity	info	
+Information	Archiving and Networking	570000029	Archiving Job Information	event	connectivity	tail	pcv.event:570000029
+Information	Archiving and Networking	570009920	User msg: Transfer: no job submitted, check selection criteria	event	connectivity	tail	pcv.event:570009920
+Information	Archiving and Networking	570009921	Command: AutoArchive	noise	connectivity	info	
+Information	Archiving and Networking	570000008	Archiving -> ACP: ACP Component did not return S_OK	event	connectivity	tail	pcv.event:570000008
+Information	Archiving and Networking	570000017	Archiving Job Canceled.	event	connectivity	tail	pcv.event:570000017
+Information	Archiving and Networking	570000028	Archiving Job Information	event	connectivity	tail	pcv.event:570000028
+Information	AUAService		Service started successfully.	trace	os	os_other	
+Information	Automation	610010002	Automation Service:Start up completed	event	software	tail	pcv.event:610010002
+Information	Beam Limitation	590009920	User msg: WARNING:AutoWedgeFollow functn unav.	event	mechanics	tail	pcv.event:590009920
+Information	Beam Limitation	590009921	Command: BLWedge#TranslateIn	noise	mechanics	info	
+Information	Beam Limitation	590010001	BeamLimitationDriver startup completed.	event	mechanics	tail	pcv.event:590010001
+Information	Beam Limitation	590010005	BeamLimitationDriver startup completed.	event	mechanics	tail	pcv.event:590010005
+Information	Beam Limitation	590010401	User output: Autowedge follow command via EPX procedure selection	noise	mechanics	info	
+Information	CAHost	220200	Client status changed	trace	software	info	
+Information	CAHost		Service started	trace	software	os_other	
+Information	CentralLoggingService		Service started successfully.	trace	os	os_other	
+Information	Collimator	40000015	System configuration	event	mechanics	tail	pcv.event:40000015
+Information	Collimator	40000100	CollimatorDriver startup sequence completed successful	event	mechanics	tail	pcv.event:40000100
+Information	Collimator	40000170	CollimatorDriver Filter Area is available	event	mechanics	tail	pcv.event:40000170
+Information	Collimator	40000171	CollimatorDriver Light Area is available	event	mechanics	tail	pcv.event:40000171
+Information	Collimator	40000172	CollimatorDriver AEP Area is available	event	mechanics	tail	pcv.event:40000172
+Information	Collimator	40000173	CollimatorDriver Left Wedge Area is available	event	mechanics	tail	pcv.event:40000173
+Information	Collimator	40000174	CollimatorDriver Right Wedge Area is available	event	mechanics	tail	pcv.event:40000174
+Information	Collimator	40000176	CollimatorDriver Detector related shutter area is available	event	mechanics	tail	pcv.event:40000176
+Information	Collimator	40000179	CollimatorDriver Iris Area is available	event	mechanics	tail	pcv.event:40000179
+Information	Collimator	40000203	SysCAN Collimator communication available between NICOL node # and CollimatorDriver	event	mechanics	tail	pcv.event:40000203
+Information	Collimator	40000204	SysCAN Collimator communication available between NICOL node # and CollimatorDriver	event	mechanics	tail	pcv.event:40000204
+Information	Collimator	40000270	Collimator problem occurred, command failed ( Not Fatal).	event	mechanics	tail	pcv.event:40000270
+Information	Collimator	40009930	POST Frontal Collimator Passed	trace	mechanics	post_passed	
+Information	CWIS	770010001	The default gateway is reachable.	event	connectivity	tail	pcv.event:770010001
+Information	CWIS	770010001	Command: ToolsMenuModel_CMDID_TOOL_BUTTON#_PRESSED	noise	connectivity	ui_command	
+Information	CWIS	770010002	The default gateway is not reachable.	event	connectivity	tail	pcv.event:770010002
+Information	CWIS	770010005	The Hospital Network Adapter is Operational.	event	connectivity	tail	pcv.event:770010005
+Information	CWIS	770990000	Secure CWIS Policy is Enabled	event	connectivity	tail	pcv.event:770990000
+Information	Datamodel	640010001	DmServer startup completed.	event	software	tail	pcv.event:640010001
+Information	Datamodel	640010004	Programming error: DmServer, client dead.(ProcessName=FSCGEN (ProcessId=#), StoppedSession=#x<hex>))	event	software	tail	pcv.event:640010004
+Information	Datamodel	640110101	RDBMS connected, ReadOnly: #, RetryCount: #	event	software	tail	pcv.event:640110101
+Information	Data Model Translator	670000001	open database connection.	trace	connectivity	info	
+Information	Data Model Translator	670000004	DICOM Association information	trace	connectivity	info	
+Information	DICOM	700000000	Recommendation : Please contact your local network support organisation. Node name is : <host>, AE Title : <host>, IP Ad	event	connectivity	tail	pcv.event:700000000
+Information	DrWatson		The application, C:\Program Files\Philips\ICE\SDCI.exe, generated an application error�The error occurred on #/#/# @ #:#	trace	os	os_other	
+Information	EMET		EMET Service status is: Running  EMET configuration for Application mitigations (Registry) is: <ConfigAppmitREG> </Confi	trace	os	os_other	
+Information	EpxModel	780040000	EPX data server startup completed.	event	software	tail	pcv.event:780040000
+Information	ESENT		Windows (#) Windows: The database engine has begun replaying logfile C:\ProgramData\Microsoft\Search\Data\Applications\W	trace	os	os_other	
+Information	EventLog			trace	os	os_other	
+Information	EventSystem		#� SuppressDuplicateDuration� Software\Microsoft\EventSystem\EventLog	trace	os	os_other	
+Information	Field Service	620000000	Base.Utilities.Config.unknown: Associated SOPs set in External Cookie data	trace	service	info	
+Information	Field Service	620000001	Base.Com#Dotnet.Framework.COMCALLSSTATISTICS: Number of registered delgates for Job added events#	trace	service	info	
+Information	Field Service	620000002	Base.Job.Queue.jobQueue: No PersistencyFile in C:\Program Files\PMS\Fusion\Ar_archnetwork_prod\Data for JobQueue PngFile	event	service	tail	pcv.event:620000002
+Information	Field Service	620000003	Base.Utilities.Metrics.details:  .Copyright           : (c) Koninklijke Philips Electronics N.V. # - # .Trademark      .	ignore	service	ignore	
+Information	Field Service	620000005	Services.SystemController.Utilities.SCAPPLICATION: SystemController has started	event	service	tail	pcv.event:620000005
+Information	Field Service	620000006	ConfigRepositoryInitParameters.txt from c:\program files\PMS\MIP\ConfigRepositoryInitParameters.txt	trace	service	info	
+Information	Field Service	620000007	Services.SystemController.Utilities.GENERICHOSTINGAPP: Component with alias FSFPERMISSIONMANAGER is duplicated in config	event	service	tail	pcv.event:620000007
+Information	Field Service	620000008	Services.SystemController.Utilities.COMPONENTBROKER: Component configuration not present in the reposiroty	event	service	named	pcv.connectivity:dicom_protocol_violation
+Information	Field Service	620000010	Connectivity.Dicom.Performer.SCPPERFORMER: Starting ImportDaemon DICOMSCPPerformer	event	service	tail	pcv.event:620000010
+Information	Field Service	620000012	Services.FSCMIP.Config.EASY_NW_WIZARD: Storage commit sop list System ID list is empty	event	service	tail	pcv.event:620000012
+Information	Field Service	620000014	Connectivity.Dicom.Access.STATE_DETAILS:  .***** dump of associate descriptor (Acceptor) ***** .    state:    Idle (Abor	trace	service	info	
+Information	Field Service	620000015	Connectivity.Dicom.Piim.repository: Connected to DICOMNetworkRepository Dose Report Syngo	trace	service	info	
+Information	Field Service	620000100	Services.FSF.Server.FSF#.Controllers.FSF#_PROCEDURE: The Subsystem: ForceSensorAdjustment,procedure: FSCGeoCV encountere	event	service	tail	pcv.event:620000100
+Information	Field Service	620010001	The AIRKERMARATEVERIFICATIONFRONTAL was executed and had result Successful	event	service	tail	pcv.event:620010001
+Information	Field Service	620160101	The output of Adjustment is SUCCESS..The Adjustment started at #-#-#  #:#:# and finished at #-#-# #:#:#.Tube ...	event	service	tail	pcv.event:620160101
+Information	Field Service	620160102	The output of Adjustment is SUCCESS..The Adjustment started at #-#-#  #:#:# and finished at #-#-# #:#:#.Tube ...	event	service	tail	pcv.event:620160102
+Information	Field Service	620160103	The output of Adjustment is SUCCESS..The Adjustment started at #-#-#  #:#:# and finished at #-#-# #:#:#.Tube ...	event	service	tail	pcv.event:620160103
+Information	Field Service	620160104	The output of Adjustment is SUCCESS..The Adjustment started at #-#-#  #:#:# and finished at #-#-# #:#:#.EDL c...	event	service	tail	pcv.event:620160104
+Information	Field Service	620160109	The output of Adjustment is SUCCESS..The Adjustment started at #-#-#  #:#:# and finished at #-#-# #:#:#.GSS c...	event	service	tail	pcv.event:620160109
+Information	Field Service	620170007	FSC UI module	event	service	tail	pcv.event:620170007
+Information	Field Service	620250000	The output of Adjustment is SUCCESS..The Adjustment started at #-#-#  #:#:# and finished at #-#-# #:#:#.	event	service	tail	pcv.event:620250000
+Information	Field Service	620260501	The output of Adjustment is SUCCESS..The Adjustment started at #-#-#  #:#:# and finished at #-#-# #:#:#.Detec...	event	service	tail	pcv.event:620260501
+Information	Field Service	620999921	Command: UCSToggleSMPTEImageCmd	noise	service	ui_command	
+Information	FlexVision	850000000	FlexVisionControlService:ObserverWorker Connection with FLEXVISIONPC is established	trace	imaging	info	
+Information	FlexVision	850000001	InfoAlways: Collected information of the grabber cards. Details:  Grabber driver version: <ip>,  Grabber DLL version: <i	event	imaging	tail	pcv.event:850000001
+Information	FlexVision	850000002	InfoAlways: External event: new Allura connection status (Connected)	event	imaging	tail	pcv.event:850000002
+Information	FlexVision	850000004	InfoAlways: (Re)established connection with SwitchService.	event	imaging	tail	pcv.event:850000004
+Information	FlexVision	850000006	Info: Snapshot has been taken from channel i#	event	imaging	tail	pcv.event:850000006
+Information	FlexVision	850000009	InfoAlways: Snapshot has become operational.	event	imaging	tail	pcv.event:850000009
+Information	FlexVision	850000010	Info: Snapshot software will use Mediawallgrabber in DirectMode	event	imaging	tail	pcv.event:850000010
+Information	FlexVision	850000099	Info: Action: select preset id=p#, name=<text> in ExamRoom	trace	imaging	info	
+Information	Gen Can	750000000	Generic CAN Interface log message	event	generator	tail	pcv.event:750000000
+Information	Geometry	60000002	Geometry Startup Completed	event	mechanics	tail	pcv.event:60000002
+Information	Geometry	60000004	Informational : Geo IPC communication timeout	event	mechanics	tail	pcv.event:60000004
+Information	Geometry	60000005	Informational : Geo IPC network connection lost. Error text = Unknown error	event	mechanics	tail	pcv.event:60000005
+Information	Geometry	60000012	Informational : Geometry operational	event	mechanics	tail	pcv.event:60000012
+Information	Geometry	60000021	Informational : Geometry configuration	event	mechanics	tail	pcv.event:60000021
+Information	Geometry	60000022	Command: Start ANGULATEBEAMFRONTAL	noise	mechanics	info	
+Information	Geometry	60000023	Command: Stop ANGULATEBEAMFRONTAL	noise	mechanics	info	
+Information	Geometry	60000024	PERF-EVENT: SEGMOVSID_TABLE_HEIGHT leaving GeoHost #:#:#.#	trace	mechanics	info	
+Information	Geometry	60000067	SysCAN Geo Communication available	event	mechanics	tail	pcv.event:60000067
+Information	Geometry	60009920	User msg: Geometry restarting; Do NOT change SID	event	mechanics	info	pcv.event:60009920
+Information	Geometry	60009920	User msg: WARNING: Geometry movements partly available	event	mechanics	info	pcv.user_msg:geometry_partly_available
+Information	Geometry	60009930	POST AD#X Passed	trace	mechanics	info	
+Information	Geometry	63000236	Ad#BasicMechanicVersion = {AD#_XNT_#.#}	trace	mechanics	info	
+Information	Geometry	63000239	Cold Startup occurred	event	mechanics	tail	pcv.event:63000239
+Information	Geometry	63000249	Software version: ADF version of axis: SAM_TblHeight: Ctu#ee <ip>	inventory	mechanics	info	
+Information	Geometry	63000292	Package DEV: SECOND PLG#(#) poll time out	event	mechanics	tail	pcv.event:63000292
+Information	Geometry	63000293	Power On/GSC-Startup occurred	event	mechanics	tail	pcv.event:63000293
+Information	Geometry	63000300	LSB Reset occurred	event	mechanics	tail	pcv.event:63000300
+Information	Geometry	63000307	Bodyguard plate calibrate event	event	mechanics	tail	pcv.event:63000307
+Information	Geometry	63000308	DetectorFrontal weight calibration event	event	mechanics	tail	pcv.event:63000308
+Information	Geometry	63000309	-	event	mechanics	tail	pcv.event:63000309
+Information	Geometry	63000310	soft-collision detected	event	mechanics	tail	pcv.event:63000310
+Information	Geometry	63000315	LUC NODE GSCRT PRESENT	event	mechanics	tail	pcv.event:63000315
+Information	Geometry	63000751	PERF-EVENT: joystick response table height, stop measurement	trace	mechanics	perf_event	
+Information	Geometry	63001008	Motion not disabled in time, axis recovered	event	mechanics	tail	pcv.event:63001008
+Information	Geometry	63001011	MCCV logging enabled	event	mechanics	tail	pcv.event:63001011
+Information	Geometry	63001012	MCCV logging disabled	event	mechanics	tail	pcv.event:63001012
+Information	Geometry	63001018	SynqNet info	event	mechanics	tail	pcv.event:63001018
+Information	Geometry	63001043	Drive error: Current limiting	event	mechanics	tail	pcv.event:63001043
+Information	Geometry	63001045	Drive error: Current loop saturated	event	mechanics	tail	pcv.event:63001045
+Information	Geometry	63001130	Power from GIB to [unit=FrontalStand][status=on]	event	mechanics	tail	pcv.event:63001130
+Information	Geometry	63001601	MagnusDriver::colum brake suspicious (Error #) , cleared	event	mechanics	tail	pcv.event:63001601
+Information	Geometry	63001603	MagnusInterface::CBStatusSignalTest for IOLine MAGNUSIOLINE_COLLISION_DETECTED: PASSED	event	mechanics	tail	pcv.event:63001603
+Information	Graphical UI	650000054	Xper module Service log message	event	software	tail	pcv.event:650000054
+Information	Graphical UI	650000055	Log message from Xper module	trace	software	info	
+Information	Graphical UI	650000056	Xper module Service startup complete	event	software	tail	pcv.event:650000056
+Information	Graphical UI	650009979	POST Xper_module_# Passed	trace	software	post_passed	
+Information	Graphical UI	650028673	Monitor: Starting Application completed	event	software	tail	pcv.event:650028673
+Information	Graphical UI	650100003	Execute command: [CopyImageToFile] for control [CopyImageToRefOne] by [Viewpad module]	noise	software	ui_command	
+Information	Graphical UI	650120016	Logfile Transfer Request confirmed by user: Start logfile creation.	event	software	tail	pcv.event:650120016
+Information	Graphical UI	650120017	Logfile Transfer Request: Logfile creation completed successfully.	event	software	tail	pcv.event:650120017
+Information	Graphical UI	650400001	...	event	software	tail	pcv.event:650400001
+Information	Graphical UI	650400002	HRESULT not S_OK	event	software	tail	pcv.event:650400002
+Information	Graphical UI	650400004	Function is hidden	event	software	tail	pcv.event:650400004
+Information	Graphical UI	650400010	Could not get a lock on the command	event	software	tail	pcv.event:650400010
+Information	Graphical UI	650400013	Error while connecting command	event	software	tail	pcv.event:650400013
+Information	Graphical UI	650400015	Execute command: [AcqSelectEnableRadiationCmd] for control [-] by [TSM] Value=[OFF]	noise	software	info	
+Information	Graphical UI	650400026	UnExpected value for UIModelItem	event	software	tail	pcv.event:650400026
+Information	Image Channel	600001021	Startup image channel service completed	event	imaging	tail	pcv.event:600001021
+Information	Image Detector	50000030	Version info	event	detector	tail	pcv.event:50000030
+Information	Image Detector	50000265	Image Detection is available for clinical application	event	detector	tail	pcv.event:50000265
+Information	Image Detector	50001008	Waiting for connection with FD Controller for more than # seconds	event	detector	tail	pcv.event:50001008
+Information	Image Detector	50001015	Image Detection is available for clinical application	event	detector	tail	pcv.event:50001015
+Information	Image Detector	50001024	Detector configuration is Ok: Frontal FD Controller with configuration ID #	event	detector	tail	pcv.event:50001024
+Information	Image Detector	50001025	Detector goes power down	event	detector	tail	pcv.event:50001025
+Information	Image Detector	50001027	Image Detection Frontal is now NOT operational	event	detector	tail	pcv.event:50001027
+Information	Image Detector	50001058	Overall FD POST succeeded	event	detector	tail	pcv.event:50001058
+Information	Image Detector	50001060	Ambient temperature in #.# degrees Celsius: #	telemetry	detector	info	pcv.temperature:ambient
+Information	Image Detector	50001060	Detector temperature in #.# degrees Celsius: #	telemetry	detector	info	pcv.temperature:detector
+Information	Image Detector	50001764	Start-up of frontal Image Detection Channel	event	detector	tail	pcv.event:50001764
+Information	Image Detector	50001765	Shutdown of frontal Image Detection Channel	event	detector	tail	pcv.event:50001765
+Information	Image Detector	50001767	Image Detection Unit is now not operational	event	detector	tail	pcv.event:50001767
+Information	Image Detector	50005120	System configuration	event	detector	tail	pcv.event:50005120
+Information	Image Detector	50009930	POST Image Detection Passed	trace	detector	post_passed	
+Information	Image Detector	53200033	FD Controller: Flat Detector Subsystem starting	event	detector	tail	pcv.event:53200033
+Information	Image Detector	53210219	FD Controller: Flat Detector Subsystem is Operational	event	detector	tail	pcv.event:53210219
+Information	Image Detector	53210221	FD Controller: Flat Detector Subsystem is AVAILABLE for Clinical Application	event	detector	tail	pcv.event:53210221
+Information	Image Detector	53210223	FD Controller: Flat Detector Subsystem Version Info	event	detector	tail	pcv.event:53210223
+Information	Image Detector	53210259	FD Controller: CXA Command Executed	event	detector	tail	pcv.event:53210259
+Information	Image Detector	53222006	FD Controller: Detector temperature is within range.	event	detector	tail	pcv.event:53222006
+Information	Image Detector	53222020	FD Controller: Detector temperature is ready for DFA	event	detector	tail	pcv.event:53222020
+Information	Image Detector	53230613	FD Controller: Prepare sequence aborted before completely finished	event	detector	tail	pcv.event:53230613
+Information	Image Detector	53230646	FD Controller: Pixelisation correction started.	event	detector	tail	pcv.event:53230646
+Information	Image Detector	53230647	FD Controller: Pixelisation correction completed.	event	detector	tail	pcv.event:53230647
+Information	Image Detector	53231409	FD Controller: Calibration data has been stored	event	detector	tail	pcv.event:53231409
+Information	Image Detector	53300033	FD Controller: Flat Detector Subsystem starting	event	detector	tail	pcv.event:53300033
+Information	Image Detector	53310219	FD Controller: Flat Detector Subsystem is Operational	event	detector	tail	pcv.event:53310219
+Information	Image Detector	53310221	FD Controller: Flat Detector Subsystem is AVAILABLE for Clinical Application	event	detector	tail	pcv.event:53310221
+Information	Image Detector	53310223	FD Controller: Flat Detector Subsystem Version Info	event	detector	tail	pcv.event:53310223
+Information	Image Detector	53322006	FD Controller: Detector temperature is within range.	event	detector	tail	pcv.event:53322006
+Information	Image Detector	103200000	FDC Board:  Application was loaded successfully [#/#/# #:#:#.#]	event	detector	tail	pcv.event:103200000
+Information	Image Detector	103290298	FDC Board:  COLD board restart [#/#/# #:#:#.#]	event	detector	tail	pcv.event:103290298
+Information	Image Detector	103290299	FDC Board:  WARM board restart [#/#/# #:#:#.#]	event	detector	tail	pcv.event:103290299
+Information	Image Processor	70000000	Image processing OK	trace	imaging	info	
+Information	Image Processor	70000001	Video Processing Chain (VPC) Service startup completed	event	imaging	tail	pcv.event:70000001
+Information	Image Processor	70000003	POST "Frontal IP-PC FRU Fan #" Done/Passed	trace	imaging	info	
+Information	Image Processor	70000004	SMART Data Frontal IP-PC Image disk #	telemetry	imaging	info	
+Information	Image Processor	70000005	PCI ID Information (v#.#.#) Frontal IP-PC	event	imaging	tail	pcv.event:70000005
+Information	Image Processor	70000006	FaultFinding error event overview	trace	imaging	info	
+Information	Image Processor	70000007	System configuration	trace	imaging	info	
+Information	Image Processor	70010003	Condition not met Start highSpeed image retrieval but not all buffers were released	event	imaging	tail	pcv.event:70010003
+Information	Image Processor	70010006	Programming Error: Inconsistency found Timeout occured while getting image from highspeed driver	event	imaging	tail	pcv.event:70010006
+Information	Image Processor	70010008	Programming Error:  DeviceIoControl for HspDrvGetImage failed :  HSPDRVSTS : #	event	imaging	tail	pcv.event:70010008
+Information	Image Processor	70010013	System configuration	event	imaging	tail	pcv.event:70010013
+Information	Image Processor	70019930	POST Image Processing Board (IPB) - # (Frontal) POST Passed	trace	imaging	post_passed	
+Information	Image Processor	70020019	System configuration	event	imaging	tail	pcv.event:70020019
+Information	Image Processor	70029930	POST Image Storage Board (ISB) - # (Frontal) POST Passed	trace	imaging	post_passed	
+Information	Image Processor	70030000	VpcService startup completed	event	imaging	tail	pcv.event:70030000
+Information	Image Processor	70030010	Video Processing Chain (VPC) Service startup completed	event	imaging	tail	pcv.event:70030010
+Information	Image Processor	70040000	SipNt Service startup completed	event	imaging	tail	pcv.event:70040000
+Information	Image Processor	70040001	SipNt Service shutdown completed	event	imaging	tail	pcv.event:70040001
+Information	Image Processor	70040024	XPB module initialized. Hardware id = #-#-#  #-#-#-#  , hardware version = #.#.#, library version = #.#.#, driver versio	event	imaging	tail	pcv.event:70040024
+Information	Image Processor	70040025	System configuration	event	imaging	tail	pcv.event:70040025
+Information	Image Processor	70049930	POST POST Frontal HIB Passed	event	imaging	named	pcv.ippc:post_failed
+Information	Image Processor	73200000	VPCBOARDROLE_ISB_FRONTAL Application was loaded successfully [#/#/# #:#:#.#]	event	imaging	tail	pcv.event:73200000
+Information	Image Processor	73238001	VPCBOARDROLE_ISB_FRONTAL ISB POST executed successfully [#/#/# #:#:#.#]	event	imaging	tail	pcv.event:73238001
+Information	Image Processor	73238002	VPCBOARDROLE_ISB_FRONTAL Disk info: HUS#FL#;SB#;HITACHI;V#X#W#LA; siop: #, disk: # [#/#/# #:#:#.#]	event	imaging	tail	pcv.event:73238002
+Information	Image Processor	73238003	VPCBOARDROLE_ISB_FRONTAL ISB Temperature # degrees Celsius [#/#/# #:#:#.#]	telemetry	imaging	info	
+Information	Image Processor	73290298	VPCBOARDROLE_ISB_FRONTAL COLD board restart [#/#/# #:#:#.#]	event	imaging	tail	pcv.event:73290298
+Information	Image Processor	73400000	VPCBOARDROLE_IPB_FRONTAL# Application was loaded successfully [#/#/# #:#:#.#]	event	imaging	tail	pcv.event:73400000
+Information	Image Processor	73428000	VPCBOARDROLE_IPB_FRONTAL# IPB HW info: BACH: #, VIC: #, SPIDER#: #, SPIDER#: #, SPIDER#: #, RAMDAC#: #, RAMDAC#: #, RAMD	event	imaging	tail	pcv.event:73428000
+Information	Image Processor	73428002	VPCBOARDROLE_IPB_FRONTAL# IPB Temperature # degrees Celsius [#/#/# #:#:#.#]	telemetry	imaging	info	
+Information	Image Processor	73490298	VPCBOARDROLE_IPB_FRONTAL# COLD board restart [#/#/# #:#:#.#]	event	imaging	tail	pcv.event:73490298
+Information	Image Processor	73600000	VPCBOARDROLE_IPB_FRONTAL# Application was loaded successfully [#/#/# #:#:#.#]	event	imaging	tail	pcv.event:73600000
+Information	Image Processor	73628000	VPCBOARDROLE_IPB_FRONTAL# IPB HW info: BACH: #, VIC: #, SPIDER#: #, SPIDER#: #, SPIDER#: #, RAMDAC#: #, RAMDAC#: #, RAMD	event	imaging	tail	pcv.event:73628000
+Information	Image Processor	73628002	VPCBOARDROLE_IPB_FRONTAL# IPB Temperature # degrees Celsius [#/#/# #:#:#.#]	telemetry	imaging	info	
+Information	Image Processor	73690298	VPCBOARDROLE_IPB_FRONTAL# COLD board restart [#/#/# #:#:#.#]	event	imaging	tail	pcv.event:73690298
+Information	LocalLoggingService		Service started successfully.	trace	os	os_other	
+Information	LogAuditService		Service started successfully.	trace	os	os_other	
+Information	McAfee Solidifier		McAfee Solidifier allowed package modification by 'c:\windows\system#\rundll#.exe' by user: 'NT AUTHORITY\SYSTEM'. (Work	ignore	os	ignore_source	
+Information	Microsoft-Windows-LoadPerf		Performance counters for the WmiApRpl (WmiApRpl) service were loaded successfully. The Record Data in the data section c	trace	os	os_other	
+Information	Microsoft-Windows-User Profiles Service		The User Profile Service has started successfully.	trace	os	os_other	
+Information	Misc. IO	100000000	Fast Restart Fluoro log message	event	power_io	tail	pcv.event:100000000
+Information	Misc. IO	100010006	MioService Start up completed	event	power_io	tail	pcv.event:100010006
+Information	Misc. IO	100010010	MioService Operational State changed	event	power_io	tail	pcv.event:100010010
+Information	Misc. IO	100010023	Mio server state changed	event	power_io	tail	pcv.event:100010023
+Information	Misc. IO	100019930	POST PDUPost Passed	trace	power_io	post_passed	
+Information	Misc. IO	100040002	Door State changed to	event	power_io	tail	pcv.event:100040002
+Information	Misc. IO	100050007	Contrast Injection Started	event	power_io	tail	pcv.event:100050007
+Information	Misc. IO	100050008	Contrast Injection Stopped	event	power_io	tail	pcv.event:100050008
+Information	Misc. IO	100050009	Injector ready state changed to	event	power_io	tail	pcv.event:100050009
+Information	Misc. IO	100060004	Power Down event received from MPD	event	power_io	tail	pcv.event:100060004
+Information	Misc. IO	100060005	Application Restart event received from MPD	event	power_io	tail	pcv.event:100060005
+Information	Misc. IO	100060102	Connection with GPDU established	event	power_io	tail	pcv.event:100060102
+Information	Misc. IO	100061302	POST passed PDM error automatically resolved	event	power_io	tail	pcv.event:100061302
+Information	Misc. IO	100061309	POST #PUPS failure	event	power_io	tail	pcv.event:100061309
+Information	Misc. IO	100061359	POST #PUPS failure	event	power_io	tail	pcv.event:100061359
+Information	Misc. IO	100061409	POST #PUPS failure	event	power_io	tail	pcv.event:100061409
+Information	Misc. IO	100062105	Application event: gPDU info: E#_OPERATIONAL_TO_STANDBY	event	power_io	tail	pcv.event:100062105
+Information	Misc. IO	100062200	Application event: gPDU info: E#_SYSTEM_TRANSITION	event	power_io	tail	pcv.event:100062200
+Information	Misc. IO	100062203	Application event: gPDU info: E#_reserved	trace	power_io	info	
+Information	Misc. IO	100062204	Application event: gPDU info: E#_reserved	trace	power_io	info	
+Information	Misc. IO	100062207	Application event: gPDU info: E#_SW#_Repetative	event	power_io	tail	pcv.event:100062207
+Information	Misc. IO	100062208	Application event: gPDU info: E#_SW#_Deactivate	event	power_io	tail	pcv.event:100062208
+Information	Misc. IO	100062209	Application event: gPDU info: E#_SW#_Hold	event	power_io	tail	pcv.event:100062209
+Information	Misc. IO	100062210	Application event: gPDU info: E#_SW#_Long	event	power_io	tail	pcv.event:100062210
+Information	Misc. IO	100062212	Application event: gPDU info: E#_SW#_Short	event	power_io	tail	pcv.event:100062212
+Information	Misc. IO	100062213	Application event: gPDU info: E#_SW#_Repetative	event	power_io	tail	pcv.event:100062213
+Information	Misc. IO	100062214	Application event: gPDU info: E#_SW#_Deactivate	event	power_io	tail	pcv.event:100062214
+Information	Misc. IO	100062216	Application event: gPDU info: E#_SW#_Long	event	power_io	tail	pcv.event:100062216
+Information	Misc. IO	100062218	Application event: gPDU info: E#_SW#_Short	event	power_io	tail	pcv.event:100062218
+Information	Misc. IO	100062239	Application event: gPDU info: T#_OPERATIONAL_TO_STANDBY	event	power_io	tail	pcv.event:100062239
+Information	Misc. IO	100062252	Application event: gPDU info: T#_SYTEM_TRANSITION	event	power_io	tail	pcv.event:100062252
+Information	Misc. IO	100062270	Application event: gPDU info: BIST_IDLE	event	power_io	tail	pcv.event:100062270
+Information	Misc. IO	100062284	Application event: gPDU info: U#	event	power_io	tail	pcv.event:100062284
+Information	Misc. IO	100062647	Application event: PDU M Cab dev info	event	power_io	tail	pcv.event:100062647
+Information	Misc. IO	100120002	Emergency Supply State changed to	event	power_io	tail	pcv.event:100120002
+Information	Misc. IO	100220003	Opening serial channel on SIB failed	event	power_io	tail	pcv.event:100220003
+Information	Misc. IO	100220004	MultiExternalVideo box detected	event	power_io	tail	pcv.event:100220004
+Information	MSDTC		#� #� #� #� #� #	trace	os	os_other	
+Information	MSMQ		The Message Queuing service started.	trace	os	os_other	
+Information	MSMQTriggers		Message Queuing Triggers started successfully.	trace	os	os_other	
+Information	MSSQL$SQLEXPRESS		All rights reserved.	trace	os	os_sql	
+Information	NAUpdate		Service started/resumed	trace	os	os_other	
+Information	niZeroconfService		mDNSResponder started	trace	os	os_other	
+Information	Non-Graphical UI	660000002	Startup completed	event	software	tail	pcv.event:660000002
+Information	Non-Graphical UI	660000005	State of available controls changed	event	software	tail	pcv.event:660000005
+Information	Non-Graphical UI	660000015	Starting application	event	software	tail	pcv.event:660000015
+Information	Non-Graphical UI	660040018	Execute command: [StartStepImageRev] for control [ImageForwardReverseTumbleKey] by [Review module]	noise	software	info	
+Information	OpenSSHServer		OpenSSHServer: PID #: `OpenSSHServer' service started	ignore	os	ignore_source	
+Information	Patient Administration	540000001	Startup succeeded	event	software	tail	pcv.event:540000001
+Information	Patient Administration	540000003	Papu service stoped.	event	software	tail	pcv.event:540000003
+Information	Patient Administration	540000004	Delete examination	trace	software	info	
+Information	Patient Administration	540000005	System configuration	event	software	tail	pcv.event:540000005
+Information	Patient Administration	540000006	Close examination	utilization	software	info	
+Information	Patient Administration	540000007	Epx configuration	event	software	tail	pcv.event:540000007
+Information	Patient Administration	540000014	Command: AutoExamClose	noise	software	info	
+Information	Patient Administration	540000017	Confirmation command SelectAcqExam is triggered;	noise	software	info	
+Information	Patient Administration	540000018	Command: SelectAcqExam; Confirmation is ignored, the pop-up message is not shown, command will be executed (playback mod	noise	software	info	
+Information	Patient Administration	540000019	Command: DeleteExam; Command is confirmed by the user, command will be executed	noise	software	ui_command	
+Information	Patient Administration	540000020	Command: DeleteExam; Command is NOT confimed by the user, command is NOT executed	noise	software	ui_command	
+Information	Patient Administration	540000051	MPPS discontinued failed	event	software	tail	pcv.event:540000051
+Information	Patient Administration	540000076	Invalid default Xper in Customization Information Model: Cardio Clarity, Cardiac ClarityIQ #.#fps_Classic, L. Coro # fps	event	software	tail	pcv.event:540000076
+Information	Patient Administration	540000085	Earlier FAILED automatic jobs detected while closing exam	event	software	tail	pcv.event:540000085
+Information	Patient Administration	540000090	Examination protection status changed	event	software	tail	pcv.event:540000090
+Information	Patient Administration	540000091	Select Administration Exam	trace	software	info	
+Information	Patient Administration	540000092	Select Reviewing Exam	trace	software	info	
+Information	Patient Administration	540000093	Select Acquisition Exam	utilization	software	info	
+Information	Patient Administration	540000094	Auto Exam Close	utilization	software	info	
+Information	Patient Administration	540000095	Auto MPPS Complete	utilization	software	info	
+Information	Patient Administration	540000096	Auto Exam Complete	utilization	software	info	
+Information	Patient Administration	540000098	Utilization: Deselect acquisition examination	utilization	software	info	
+Information	Patient Administration	540019920	User msg: Connection with worklist manager lost	event	software	tail	pcv.event:540019920
+Information	Patient Administration	540019921	Command: AddExamination	noise	software	info	
+Information	Patient Administration	540040001	PERF-EVENT: Start Select Application	trace	software	perf_event	
+Information	Patient Administration	540040002	PERF-EVENT: End Select Application	trace	software	perf_event	
+Information	Patient Administration	540040003	PERF-EVENT: Start Select Procedure	trace	software	perf_event	
+Information	Patient Administration	540040004	PERF-EVENT: End Select Procedure	trace	software	perf_event	
+Information	Patient Administration	540040005	PERF-EVENT: Start Select Acquisition	trace	software	perf_event	
+Information	Patient Administration	540040006	PERF-EVENT: End Select Acquisition	trace	software	perf_event	
+Information	Patient and Beam pos.	580000006	PERF-EVENT: request entering P&B	trace	mechanics	info	
+Information	Patient and Beam pos.	580000011	PatientAndBeamPositioning Startup Completed	event	mechanics	tail	pcv.event:580000011
+Information	Patient and Beam pos.	580009920	User msg: DETECTOR bodyguard override	noise	mechanics	info	
+Information	Patient and Beam pos.	580009920	User msg: WARNING: Geometry movements partly available	noise	mechanics	info	pcv.user_msg:geometry_partly_available
+Information	Patient and Beam pos.	580009921	Command: AngulateBeamFrontal.Move	noise	mechanics	info	
+Information	PC-Infrastructure	730000001	InfraToolsSaveDevData startup completed.	event	software	tail	pcv.event:730000001
+Information	PC-Infrastructure	730000002	InfraToolsSaveDevData shutdown completed.	event	software	tail	pcv.event:730000002
+Information	PC-Infrastructure	730069921	Command: Lowerpriority	noise	software	info	
+Information	PC-Infrastructure	730080001	FusionLog Server started	event	software	tail	pcv.event:730080001
+Information	PC-Infrastructure	730100001	DesktopConfig Server started	event	software	tail	pcv.event:730100001
+Information	PC-Infrastructure	730990000	Internal software error	event	software	tail	pcv.event:730990000
+Information	PC-Infrastructure	730990001	The default gateway is reachable.	event	software	tail	pcv.event:730990001
+Information	PC-Infrastructure	730990005	The Hospital Network Adapter is Operational.	event	software	tail	pcv.event:730990005
+Information	Philips.PmsIxr.Misc.Private.PdsAd.PdsAdapterService		Service has been successfully shut down.	trace	os	os_other	
+Information	Printing	550000006	Printing Server started	event	connectivity	tail	pcv.event:550000006
+Information	Printing	550000007	Printing -> ACP: ACP Component did not return S_OK	trace	connectivity	info	
+Information	Printing	550000013	Print Job Completed.	utilization	connectivity	info	
+Information	Printing	550000017	Printing configuration data.	event	connectivity	tail	pcv.event:550000017
+Information	Printing	550009921	Command: AutoPrint	noise	connectivity	info	
+Information	Reviewing	520010500	Startup completed	event	imaging	tail	pcv.event:520010500
+Information	Reviewing	520019920	User msg: Image Processing  Error	event	imaging	tail	pcv.event:520019920
+Information	Reviewing	520019921	Command: CopyRunToFile	noise	imaging	info	
+Information	Reviewing	520040000	Startup completed	event	imaging	tail	pcv.event:520040000
+Information	Reviewing	520040200	ResolvePatientMix : <text>	event	imaging	tail	pcv.event:520040200
+Information	Reviewing	520040300	ResolvePatientMix : <text>	event	imaging	tail	pcv.event:520040300
+Information	Reviewing	520050001	PERF-EVENT: HandleViewingSelectionChanged : StartTime	trace	imaging	info	
+Information	Reviewing	520050002	PERF-EVENT: HandleViewingSelectionChanged : EndTime	trace	imaging	info	
+Information	Reviewing	520050003	PERF-EVENT: StartViewing : StartTime	trace	imaging	info	
+Information	Reviewing	520050004	PERF-EVENT: StartViewing : StartTime	trace	imaging	info	
+Information	RIS Interface	680000005	RIS Interface	event	connectivity	tail	pcv.event:680000005
+Information	Sequencer	90000000	Sequencer startup	event	acquisition	tail	pcv.event:90000000
+Information	Sequencer	90000002	Sequencer operational	event	acquisition	tail	pcv.event:90000002
+Information	Sequencer	90000003	Sequencer not operational	event	acquisition	tail	pcv.event:90000003
+Information	Sequencer	90000020	Sequencer SAN timing start	trace	acquisition	info	
+Information	Sequencer	90000021	Sequencer SAN timing stop	trace	acquisition	info	
+Information	Sequencer	90002562	Connect to SIBBOX failed, retrying to connect.	event	acquisition	tail	pcv.event:90002562
+Information	ServApps	830009921	Command:	noise	remote_service	info	
+Information	ServApps	830010008	An Exception occurred in AuthorizationHandler(), could not explicitly disable Remote Assistance at startup	event	remote_service	tail	pcv.event:830010008
+Information	ServApps	830020001	AQAManager startup completed.	event	remote_service	tail	pcv.event:830020001
+Information	ServApps	830020003	PSA started.	trace	remote_service	info	
+Information	ServApps	830020005	PSA NOT started.	trace	remote_service	info	
+Information	ServApps	830020007	PSA starting...	trace	remote_service	info	
+Information	ServApps	830020008	IBSService started.	trace	remote_service	info	
+Information	ServApps	830020115	Connected to the Remote Support Server (Questra Enterprise Server).	event	remote_service	named	pcv.remote_link:connected
+Information	ServApps	830021001	AQAUploadTrigger prepared file for upload to QES:'E:\ServApps\AQA\PSA\uploads\daily_#_#_#.zip'	event	remote_service	tail	pcv.event:830021001
+Information	ServApps	830021002	AQAUploadTrigger deleted unuploaded file from upload folder: 'daily_#_#_#.zip'.	event	remote_service	tail	pcv.event:830021002
+Information	Service Control Manager		Application Layer Gateway Service� running	trace	os	os_service_state	
+Information	Session Manager	0	Service started	event	software	tail	pcv.event:0
+Information	Session Manager	760060000	Starting System	event	software	tail	pcv.event:760060000
+Information	Session Manager	760060001	Starting Service	trace	software	info	
+Information	Session Manager	760060002	System startup completed	event	software	tail	pcv.event:760060002
+Information	Session Manager	760060003	Stopping System	event	software	tail	pcv.event:760060003
+Information	Session Manager	760060004	Stopping Service	trace	software	info	
+Information	Session Manager	760060005	System shutdown completed	event	software	tail	pcv.event:760060005
+Information	Session Manager	760060007	System restarting (Warm)	event	software	tail	pcv.event:760060007
+Information	Session Manager	760060008	Warm restart completed	event	software	tail	pcv.event:760060008
+Information	Session Manager	760060009	System restart cancelled	event	software	tail	pcv.event:760060009
+Information	Session Manager	760060011	Window repositioned on desktop	event	software	tail	pcv.event:760060011
+Information	Session Manager	760060012	Starting IBIS Window Mover Service	event	software	tail	pcv.event:760060012
+Information	Session Manager	760060014	IBIS Window Mover Service Started	event	software	tail	pcv.event:760060014
+Information	Session Manager	760060025	Emergency stop release started.	event	software	tail	pcv.event:760060025
+Information	Session Manager	760060026	Emergency stop is released.	event	software	tail	pcv.event:760060026
+Information	Session Manager	760060049	Service start timeout	event	software	tail	pcv.event:760060049
+Information	Session Manager	760060053	Service shutdown failed	event	software	tail	pcv.event:760060053
+Information	Session Manager	760060056	Current action cannot be overridden	event	software	tail	pcv.event:760060056
+Information	Session Manager	760060062	Session Manager has terminated process	event	software	tail	pcv.event:760060062
+Information	Session Manager	760060066	Free space on drive 'C' is # bytes.	event	software	tail	pcv.event:760060066
+Information	Session Manager	760060068	Configured language	event	software	tail	pcv.event:760060068
+Information	Session Manager	760060072	System Clock Corrected	event	software	tail	pcv.event:760060072
+Information	Session Manager	760060075	Allura Xper Software Version	inventory	software	info	
+Information	Session Manager	760060076	Allura Host MAC Address	inventory	software	info	
+Information	Session Manager	760060077	Allura Host SystemID	inventory	software	info	
+Information	Session Manager	760060078	Allura System Configuration	event	software	tail	pcv.event:760060078
+Information	Session Manager	760060101	User Action Priorities	event	software	tail	pcv.event:760060101
+Information	SIB	120000000	SIB Allegro UPnP initialisation successful [#/#/# #:#:#.#]	telemetry	power_io	info	
+Information	SIB	120030500	SIB SER_init end, status: # [#/#/# #:#:#.#]	event	power_io	tail	pcv.event:120030500
+Information	SIB	120031000	SIB SIB_SEQ_sequencer_init [#/#/# #:#:#.#]	event	power_io	tail	pcv.event:120031000
+Information	SIB	120032000	SIB End of initialization monitor_host_pc task. [#/#/# #:#:#.#]	event	power_io	tail	pcv.event:120032000
+Information	SIB	120032005	SIB Cold restart, so FRF was NOT started [#/#/# #:#:#.#]	event	power_io	tail	pcv.event:120032005
+Information	SIB	120032200	SIB SIB BOX #NC: #, Serial: <serial> [#/#/# #:#:#.#]	event	power_io	tail	pcv.event:120032200
+Information	SIB	120090298	SIB COLD board restart [#/#/# #:#:#.#]	event	power_io	tail	pcv.event:120090298
+Information	SIB	120090299	SIB WARM board restart [#/#/# #:#:#.#]	event	power_io	tail	pcv.event:120090299
+Information	SIP	200000008	Initialization of XPB done	event	software	tail	pcv.event:200000008
+Information	SIP	200000009	Power On Self Test of XPB done/passed	event	software	tail	pcv.event:200000009
+Information	Software Protection Platform Service		Initialization status for service objects.�C:\Windows\system#\sppwinob.dll, msft:spp/windowsfunctionality/agent/#.#, #x<	trace	os	os_other	
+Information	sshd		sshd: PID #: Server listening on <ip> port #.	ignore	os	ignore_source	
+Information	TlntSvr		Service started	trace	os	os_other	
+Information	UI Devices	80000000	Startup sequence completed succesful	event	power_io	tail	pcv.event:80000000
+Information	UI Devices	80000003	Installed fix	event	power_io	tail	pcv.event:80000003
+Information	UI Devices	80000501	UI devices: Control is no longer available	noise	power_io	info	
+Information	UI Devices	80010002	PERF-EVENT: joystick response table height, start measurement	trace	power_io	perf_event	
+Information	UI Devices	80019920	User msg: Button active. Release button to complete startup.	event	power_io	tail	pcv.event:80019920
+Information	UI Devices	80019930	POST Geo mono module in examination room Passed	trace	power_io	post_passed	
+Information	UI Devices	80020200	Communication with hand and footswitches is not operational.	event	power_io	tail	pcv.event:80020200
+Information	UI Devices	80030000	Communication with viewpad is not operational.	event	power_io	tail	pcv.event:80030000
+Information	UI Devices	80030004	Communication error: Unable to open RS# connection with IR receiver of viewpad.	event	power_io	tail	pcv.event:80030004
+Information	UI Devices	80030140	Viewpad type	event	power_io	tail	pcv.event:80030140
+Information	USER32		winlogon.exe� <host>� No title for this reason could be found� #x<hex>� shutdown� Fusion system shutting down	trace	os	os_other	
+Information	VNC Server		ServerManager: Server started	ignore	os	ignore_source	
+Information	VPC HostAgent		Service has been successfully shut down.	trace	os	os_other	
+Information	WAS-LA		Listener Adapter protocol 'net.pipe' successfully connected to Windows Process Activation Service.	trace	os	os_other	
+Information	Windows Error Reporting		Fault bucket , type #�Event Name: APPCRASH�Response: Not available�Cab Id: #�Problem signature:�P#: ICS.exe�P#: <ip>�P#:	event	os	os_app_crash	pcv.event:os_app_crash
+Information	Windows Error Reporting		Fault bucket , type #�Event Name: PnPDriverNotFound�Response: Not available�Cab Id: #�Problem signature:�P#: x#�P#: {#ED	trace	os	os_wer_other	
+Information	Windows Search Service		The Windows Search Service started.	trace	os	os_other	
+Information	Winlogon		Windows license validated.	trace	os	os_other	
+Information	Wlclntfy		The winlogon notification subscriber <SessionEnv> was unavailable to handle a notification event.	trace	os	os_other	
+Information	XDDS	840000102	XDDS startup completed	event	imaging	tail	pcv.event:840000102
+Information	XDDS	840000103	XDDS device finder is started	event	imaging	tail	pcv.event:840000103
+Information	XDDS	840000104	XDDS discovered a new device	event	imaging	tail	pcv.event:840000104
+Information	XDDS	840000106	Changed IP address to static entry in ARP table	event	imaging	tail	pcv.event:840000106
+Information	XDDS		Service started	trace	imaging	os_other	
+Information	Xper Management tool	630010000	XperEditor startup completed.	event	software	tail	pcv.event:630010000
+Information	Xper Management tool	630010001	XperEditor shutdown completed.	event	software	tail	pcv.event:630010001
+Information	Xper Management tool	630010050	Load From System	event	software	tail	pcv.event:630010050
+Information	Xper Management tool	630030006	XPer Management Tool field service component startup completed.	event	software	tail	pcv.event:630030006
+Information	Xper Management tool	630030008	Running batch verification	event	software	tail	pcv.event:630030008
+Information	X-Ray control	20000000	Generation startup completed	event	generator	tail	pcv.event:20000000
+Information	X-Ray control	20000006	Programming Error: CAN connection with generator	event	generator	tail	pcv.event:20000006
+Information	X-Ray control	20000009	Generator will reboot	event	generator	tail	pcv.event:20000009
+Information	X-Ray control	20000013	Temperature of tube	event	generator	tail	pcv.event:20000013
+Information	X-Ray control	20000014	Programming Error: Request of Software client failed	event	generator	tail	pcv.event:20000014
+Information	X-Ray control	20000022	Filament Anti-Ageing k-Factors	event	generator	tail	pcv.event:20000022
+Information	X-Ray control	20000023	Tube # Statistic - Small Focus	event	generator	tail	pcv.event:20000023
+Information	X-Ray control	20000024	Tube # Statistic - Large Focus	event	generator	tail	pcv.event:20000024
+Information	X-Ray control	20000025	Tube # Load Units	event	generator	tail	pcv.event:20000025
+Information	X-Ray control	20000026	Configuration	event	generator	tail	pcv.event:20000026
+Information	X-Ray control	20000028	System configuration	event	generator	tail	pcv.event:20000028
+Information	X-Ray control	20000029	Tube Yield Curve	event	generator	tail	pcv.event:20000029
+Information	X-Ray control	20000030	EDL Factor	event	generator	tail	pcv.event:20000030
+Information	X-Ray Generator	10000000	Generation startup completed	event	generator	tail	pcv.event:10000000
+Information	X-Ray Generator	10000001	GeneratorService startup completed	event	generator	tail	pcv.event:10000001
+Information	X-Ray Generator	10000002	Frontal POST results	event	generator	tail	pcv.event:10000002
+Information	X-Ray Generator	10000004	Run Data	utilization	generator	info	
+Information	X-Ray Generator	10000006	CAN connection with generator	event	generator	tail	pcv.event:10000006
+Information	X-Ray Generator	10000009	X-Segment Configuration	inventory	generator	info	
+Information	X-Ray Generator	10000010	X-Segment Capabilities	inventory	generator	info	
+Information	X-Ray Generator	10000011	Tube Focus Capabilities	inventory	generator	info	
+Information	X-Ray Generator	10000012	Installation Configuration	inventory	generator	info	
+Information	X-Ray Generator	10000013	Adaptation Data	inventory	generator	info	
+Information	X-Ray Generator	10000015	X-Segment Statistics	telemetry	generator	info	
+Information	X-Ray Generator	10110015	XSC: TCP - Connection reset by peer	event	generator	tail	pcv.event:10110015
+Information	X-Ray Generator	10110020	XSC: TCP - Connection time out	event	generator	tail	pcv.event:10110020
+Information	X-Ray Generator	10112171	XSC: GD status changed	event	generator	tail	pcv.event:10112171
+Information	X-Ray Generator	10131300	PoInt: Shunt test and calibration data	telemetry	generator	info	
+Information	X-Ray Generator	10131301	PoInt: Divider test and calibration data	telemetry	generator	info	
+Information	X-Ray Generator	10999930	POST Frontal X-Ray Generator Passed	trace	generator	post_passed	
+Information	X-Ray Generator	11010015	XSC: TCP - Connection reset by peer	event	generator	tail	pcv.event:11010015
+Information	X-Ray Generator	11010020	XSC: TCP - Connection time out	event	generator	tail	pcv.event:11010020
+Information	X-Ray Generator	11031300	PoInt: Shunt test and calibration data	event	generator	tail	pcv.event:11031300
+Information	X-Ray Generator	11031301	PoInt: Divider test and calibration data	event	generator	tail	pcv.event:11031301
+Warning	Acquisition	510004096	Programming error: unable to execute command because of disabled state or invalid parameter	warning	acquisition	code	pcv.warning:510004096
+Warning	Acquisition	510008306	Could not access X-ray generator (buffered) via XRayGeneration service	warning	acquisition	code	pcv.warning:510008306
+Warning	Acquisition	510008307	Could not access X-ray generator (unbuffered) via XRayGeneration service	warning	acquisition	code	pcv.warning:510008307
+Warning	Acquisition	510008313	Could not access availability info via XRayGeneration service	warning	acquisition	code	pcv.warning:510008313
+Warning	Acquisition	510008314	Could not access capability info via XRayGeneration service	warning	acquisition	code	pcv.warning:510008314
+Warning	Acquisition	510008335	Service on which Acquisition depends has terminated	warning	acquisition	code	pcv.warning:510008335
+Warning	Acquisition	510016408	Application Error: Xper settings validation failure: FluoTraceSubtractEnabled: license not present	warning	acquisition	code	pcv.warning:510016408
+Warning	Acquisition	510020513	Xper settings validation failure: No license available for RecordPhysioDuringXRayAcq.	warning	acquisition	code	pcv.warning:510020513
+Warning	Acquisition	510028686	Geometry indicates unknown SourceImageDistance : ImagingArea is set with MaxRFS and MinSID	warning	acquisition	code	pcv.warning:510028686
+Warning	Acquisition	510028687	Geometry indicates unknown SourceSkinDistance HHS : Set minimum EDLD	warning	acquisition	code	pcv.warning:510028687
+Warning	Acquisition	510028689	Degraded tube protection	warning	acquisition	code	pcv.warning:510028689
+Warning	Acquisition	510610101	Device programming	warning	acquisition	code	pcv.warning:510610101
+Warning	Archiving and Networking	570000016	Archiving Job Failed.	warning	connectivity	named	pcv.warning:570000016,pcv.connectivity:archive_job_failed
+Warning	Archiving and Networking	570000005	Application error: Opening file failed	warning	connectivity	code	pcv.warning:570000005
+Warning	Collimator	40000023	Collimator Wedge hardware or mechanics failed	warning	mechanics	code	pcv.warning:40000023
+Warning	Collimator	40000253	Application error : CollimatorDriver Configuration mismatch. Parts detected on NICOL not equal to configuration	warning	mechanics	code	pcv.warning:40000253
+Warning	Database	710010042	Programming error: DbServer external COM component released, but not all interfaces to internal COM components (object s	warning	software	code	pcv.warning:710010042
+Warning	Datamodel	640100001	Application error: Dangling recorded image list(s).	warning	software	code	pcv.warning:640100001
+Warning	Data Model Translator	670000200	Warning: unable to retrieve image from image store.	warning	connectivity	code	pcv.warning:670000200
+Warning	Data Model Translator	670000204	Application error: database inconsistent.	warning	connectivity	code	pcv.warning:670000204
+Warning	Data Model Translator	670000208	StorageCommit failure: StorageCommitStatus in ExaminationFolder set to FAILED.	warning	connectivity	named	pcv.warning:670000208,pcv.connectivity:storage_commit_failed
+Warning	EpxModel	780049922	Problem occurred	warning	software	code	pcv.warning:780049922
+Warning	Field Service	620000000	Connectivity.Dicom.Access.UNKNOWN: Skipping pending input P-DATA-TF data	warning	service	code	pcv.warning:620000000
+Warning	Field Service	620000001	Base.Job.Performer.performer: Performer@<obj> #: @<obj>:executing:FailExecution()	warning	service	code	pcv.warning:620000001
+Warning	Field Service	620000002	Database.Generic.FileAbstraction.FILEMANAGER: Get connection failed even after retries :: Timeout expired.  The timeout 	warning	service	code	pcv.warning:620000002
+Warning	Field Service	620000003	Base.DataAccess.Streamer.parser: Include file Rocket\MenuTree\FSCPanda\DiagnosticPandAMenu.xml Not found, ignoring the l	ignore	service	ignore	
+Warning	Field Service	620000004	Base.Utilities.Brokering.Factory: CreateInstance: creation of SystemStateInfoHandler failed .Exception: [FailException] 	warning	service	code	pcv.warning:620000004
+Warning	Field Service	620000006	Services.SystemController.Utilities.UTILITIES: Failed to create well known object : ipc://{UID}/SSIH	warning	service	code	pcv.warning:620000006
+Warning	Field Service	620000007	Connectivity.Dicom.NativeModel.Network.DICOMREQUEST: Philips.PmsMip.Private.Connectivity.Dicom.NativeModel.Network.DICOM	warning	service	code	pcv.warning:620000007
+Warning	Field Service	620000008	Connectivity.Dicom.NativeModel.Network.DICOMRESPONSE: Philips.PmsMip.Private.Connectivity.Dicom.NativeModel.Network.DICO	warning	service	named	pcv.warning:620000008,pcv.connectivity:dicom_protocol_violation
+Warning	Field Service	620000011	Connectivity.Dicom.NativeModel.Network.MOVE: Philips.PmsMip.Private.Connectivity.Dicom.NativeModel.Network.DICOMMoveSCUR	warning	service	code	pcv.warning:620000011
+Warning	Field Service	620000012	Connectivity.Dicom.Access.PEER: Association ABORTED by Peer (#: ABORT_SOURCE_dul_user, #: ABORT_REASON_not_specified)	warning	service	code	pcv.warning:620000012
+Warning	Field Service	620000016	Base.Utilities.gcLog: Error in cleanup .Exception: [RemotingException] :Failed to connect to an IPC Port: The system can	warning	service	code	pcv.warning:620000016
+Warning	FlexVision	850000006	Warning: Failed to take snapshot of channel i#.	warning	imaging	code	pcv.warning:850000006
+Warning	Geometry	63000295	Power supply switched off	warning	mechanics	code	pcv.warning:63000295
+Warning	Geometry	63000320	Application error: Motor power dropped (e-stop pressed?)	warning	mechanics	code	pcv.warning:63000320
+Warning	Geometry	63000323	IPC Post: synqnet test failed, Network ERROR : single string	warning	mechanics	code	pcv.warning:63000323
+Warning	Geometry	63000326	Application error: BeamLongitudinal current calibration error	warning	mechanics	code	pcv.warning:63000326
+Warning	Geometry	63000330	Application error: Warning on longitudinal movement	warning	mechanics	code	pcv.warning:63000330
+Warning	Geometry	63001009	Table power is switched off	warning	mechanics	code	pcv.warning:63001009
+Warning	Geometry	63001046	Drive error: User undervoltage	warning	mechanics	code	pcv.warning:63001046
+Warning	Geometry	63001071	Application error: SynqNet warning	warning	mechanics	code	pcv.warning:63001071
+Warning	Geometry	63001127	Application error: Collision detected [axis=FrtCarc]	warning	mechanics	named	pcv.warning:63001127,pcv.collision:FrtCarc
+Warning	Geometry	63001127	Application error: Collision detected [axis=FrtLong]	warning	mechanics	named	pcv.warning:63001127,pcv.collision:FrtLong
+Warning	Geometry	63001127	Application error: Collision detected [axis=FrtZRot]	warning	mechanics	named	pcv.warning:63001127,pcv.collision:FrtZRot
+Warning	Geometry	63001127	Application error: Collision detected [axis=FrtProp]	warning	mechanics	named	pcv.warning:63001127,pcv.collision:FrtProp
+Warning	Geometry	63001127	Application error: Collision detected [axis=FrtIDS]	warning	mechanics	named	pcv.warning:63001127,pcv.collision:FrtIDS
+Warning	Geometry	63001127	Application error: Collision detected [axis=FrtLat]	warning	mechanics	named	pcv.warning:63001127,pcv.collision:FrtLat
+Warning	Geometry	63001602	MagnusDriver::Allura detected colum brake suspicious (Error #) , caused by Magnus. Severity = LogOnly. Corrective action	warning	mechanics	code	pcv.warning:63001602
+Warning	Graphical UI	650000051	Network Error	warning	software	code	pcv.warning:650000051
+Warning	Graphical UI	650028673	Restarting GUI Monitor Application	warning	software	code	pcv.warning:650028673
+Warning	Graphical UI	650400007	Could not get CWIS adapter	ignore	software	ignore	
+Warning	Graphical UI	650400035	Connected application died	warning	software	code	pcv.warning:650400035
+Warning	Image Detector	50001016	This resource is no longer valid (expired)	warning	detector	code	pcv.warning:50001016
+Warning	Image Detector	50001020	Resource not available	warning	detector	code	pcv.warning:50001020
+Warning	Image Detector	50007756	The temperature status of the FDXD detector has changed!	warning	detector	code	pcv.warning:50007756
+Warning	Image Detector	53210222	FD Controller: Flat Detector Subsystem is NOT AVAILABLE for Clinical Application	warning	detector	code	pcv.warning:53210222
+Warning	Image Detector	53222005	FD Controller: Detector temperature is too low	warning	detector	code	pcv.warning:53222005
+Warning	Image Detector	53250008	FD Controller: Detector temperature is too low	warning	detector	code	pcv.warning:53250008
+Warning	Image Detector	53322005	FD Controller: Detector temperature is too low	warning	detector	code	pcv.warning:53322005
+Warning	Image Detector	53350009	FD Controller: Detector temperature is too low	warning	detector	code	pcv.warning:53350009
+Warning	Image Processor	70040006	Programming error: Unexpected Internal Error	warning	imaging	code	pcv.warning:70040006
+Warning	Image Processor	70040012	Programming error: Error initializing image channels (hib boards)	warning	imaging	code	pcv.warning:70040012
+Warning	McAfee Solidifier		McAfee Solidifier is currently disabled.	ignore	os	ignore_source	
+Warning	Misc. IO	100010019	Application error: communication with MPD unit failed	warning	power_io	code	pcv.warning:100010019
+Warning	Misc. IO	100010020	Application error: communication with Physio board failed	warning	power_io	code	pcv.warning:100010020
+Warning	Misc. IO	100010022	Application error: Retrieval of SIB IP address failed	warning	power_io	code	pcv.warning:100010022
+Warning	Misc. IO	100020002	Application error: Beeper can not beep	warning	power_io	code	pcv.warning:100020002
+Warning	Misc. IO	100060012	Application warning: shutdown of PDU may not work	warning	power_io	code	pcv.warning:100060012
+Warning	Misc. IO	100060101	Service error: communication with GPDU failed	warning	power_io	code	pcv.warning:100060101
+Warning	Misc. IO	100060112	Development error: command send to gPDU failed	warning	power_io	code	pcv.warning:100060112
+Warning	Misc. IO	100061405	POST HW watchdog failure	warning	power_io	code	pcv.warning:100061405
+Warning	Misc. IO	100062608	Service warning: PDU M Cab Transformer temperature high	warning	power_io	code	pcv.warning:100062608
+Warning	Non-Graphical UI	660030017	Warning: Geometry module orientation switch problem	warning	software	code	pcv.warning:660030017
+Warning	Patient Administration	540000008	For Exam Folder with StartDateTime=#-# #:#:# (dd-MM HH:mm:ss), EPX-es used to acquire runs with (or the last selected EP	warning	software	code	pcv.warning:540000008
+Warning	Patient Administration	540000015	SetApplicationCmd() failed	warning	software	code	pcv.warning:540000015
+Warning	Patient Administration	540000034	The examination state is closed or completed, this is an invalid state. The user should resolve the mix on the target sy	warning	software	code	pcv.warning:540000034
+Warning	Patient Administration	540000042	Invalid Xper in ExaminationFolder: Cardio Clarity, Cardiac ClarityIQ #.#fps_Classic, L. Coro # fps Medium ClarityIQ_Xper	warning	software	code	pcv.warning:540000042
+Warning	Patient Administration	540000045	Datamodel error (DMERROR_INTEGRATION_OBJECT_DELETED)	warning	software	code	pcv.warning:540000045
+Warning	PC-Infrastructure	730080000	Statistical Parameter error	warning	software	code	pcv.warning:730080000
+Warning	Reviewing	520010117	Programming Error: Illegal Image Selection	warning	imaging	code	pcv.warning:520010117
+Warning	RIS Interface	680000010	DICOM Association	warning	connectivity	named	pcv.warning:680000010,pcv.connectivity:dicom_assoc_warning
+Warning	Sequencer	90002561	Cannot retrieve IP address for Sequencing function.	warning	acquisition	code	pcv.warning:90002561
+Warning	ServApps	830020004	PSA died.	warning	remote_service	named	pcv.warning:830020004,pcv.remote_link:psa_died
+Warning	ServApps	830020114	Not connected to the Remote Support Server (Questra Enterprise Server):	warning	remote_service	named	pcv.warning:830020114,pcv.remote_link:not_connected
+Warning	Session Manager	760060049	Service start timeout	warning	software	code	pcv.warning:760060049
+Warning	Session Manager	760060100	Internal software error	warning	software	code	pcv.warning:760060100
+Warning	Software Protection Platform Service		The Software Licensing edition check failed.�Error code:#x<hex>� Parameters=[App=#c#-d#-#d#-#e-d#ec#f#f][Sku=e#a#a-db#-#	warning	os	os_severity	pcv.warning:os:Software Protection Platform Service
+Warning	UI Devices	80010016	Control is active at startup	warning	power_io	code	pcv.warning:80010016
+Warning	UI Devices	80010055	Communication error: Configured UI module is not detected.	warning	power_io	code	pcv.warning:80010055
+Warning	Userenv			warning	os	os_severity	pcv.warning:os:Userenv
+Warning	X-Ray control	20000008	Reduced performance detected	warning	generator	code	pcv.warning:20000008
+Warning	X-Ray Generator	10000008	Reduced performance detected	warning	generator	code	pcv.warning:10000008
+Warning	X-Ray Generator	10000014	Request of client failed	warning	generator	code	pcv.warning:10000014
+Warning	X-Ray Generator	10007780	Application Error: Generator exception occurred	warning	generator	named	pcv.warning:10007780,pcv.generator_fault:generator_exception
+Warning	X-Ray Generator	10027287	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10027287
+Warning	X-Ray Generator	10057685	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10057685
+Warning	X-Ray Generator	10112113	XSC: Tube Voltage out of range. Warning	warning	generator	code	pcv.warning:10112113
+Warning	X-Ray Generator	10112115	XSC: Tube Current out of range. Warning	warning	generator	code	pcv.warning:10112115
+Warning	X-Ray Generator	10112121	XSC: Tube Arcing detected	warning	generator	named	pcv.warning:10112121,pcv.generator_fault:tube_arcing
+Warning	X-Ray Generator	10130103	MIU: Undervoltage on mains power input	warning	generator	named	pcv.warning:10130103,pcv.generator_fault:mains_undervoltage
+Warning	X-Ray Generator	10131104	PoInt: HV symmetric warning	warning	generator	code	pcv.warning:10131104
+	NI Configuration Manager		Opening configuration database.	trace	os	os_other	
+	Software Protection Platform Service		The Software Protection service has started.�<ip>	trace	os	os_other	
+	WinMgmt			trace	os	os_other	
+Error	Automation	610039912	Programming error: COM server not available.	error	software	code	pcv.error:610039912
+Error	Collimator	40000150	Application error : CollimatorDriver Filter Area is not available	error	mechanics	code	pcv.error:40000150
+Error	Collimator	40000151	Application error : CollimatorDriver Light Area is not available	error	mechanics	code	pcv.error:40000151
+Error	Collimator	40000153	Application error : CollimatorDriver Left Wedge Area is not available	error	mechanics	code	pcv.error:40000153
+Error	Collimator	40000156	Application error : CollimatorDriver Detector related shutter area is not available	error	mechanics	code	pcv.error:40000156
+Error	Data Model Translator	670000204	Application error: database inconsistent.	error	connectivity	code	pcv.error:670000204
+Error	Geometry	60009900	Programming error: process terminated due to a fatal exception.	error	mechanics	code	pcv.error:60009900
+Error	Geometry	60009901	Programming error: unspecified exception.	error	mechanics	code	pcv.error:60009901
+Error	Geometry	63001122	Application error: BIB POST error [item=DetectorBodyGuardTes]	error	mechanics	code	pcv.error:63001122
+Error	Geometry	63001123	Application error: GIB POST error [item=EStopChainTest]	error	mechanics	code	pcv.error:63001123
+Error	Geometry	63001132	Application error: AD# Tilt level mismatch	error	mechanics	code	pcv.error:63001132
+Error	Graphical UI	650110006	Dose Secondary Capture Report could not be created. Check software unit: PatientAdm.	error	software	code	pcv.error:650110006
+Error	Image Detector	103262105	FDC Board:  Gigalink not locked	error	detector	code	pcv.error:103262105
+Error	Image Processor	70000003	POST "Frontal IP-PC FRU Fan #" Not Done	error	imaging	named	pcv.error:70000003,pcv.ippc:post_fan
+Error	Image Processor	70000101	Unknown error	error	imaging	code	pcv.error:70000101
+Error	Image Processor	70000108	no control network connection IPPC - Host	error	imaging	code	pcv.error:70000108
+Error	Image Processor	70000117	cannot communicate with IPPC	error	imaging	code	pcv.error:70000117
+Error	Image Processor	70000143	Unexpected forced shutdown of PC	error	imaging	code	pcv.error:70000143
+Error	Image Processor	70000144	Startup of IP-PC not completed	error	imaging	code	pcv.error:70000144
+Error	Image Processor	70000154	Programming Error	error	imaging	code	pcv.error:70000154
+Error	Image Processor	70000156	Programming Error	error	imaging	code	pcv.error:70000156
+Error	Image Processor	70000157	Programming Error	error	imaging	code	pcv.error:70000157
+Error	Image Processor	70000158	Programming Error	error	imaging	code	pcv.error:70000158
+Error	IPISLib	530010200	Programming Error: Timeout occured	error	imaging	code	pcv.error:530010200
+Error	Non-Graphical UI	660050001	Application error: Could not CoCreate Object	error	software	code	pcv.error:660050001
+Error	Patient Administration	540019909	Programming error: COM method failed.	error	software	code	pcv.error:540019909
+Error	Patient and Beam pos.	580009901	Programming error: unspecified exception.	error	mechanics	code	pcv.error:580009901
+Error	UI Devices	80010050	Communication error: Module reported an error.	error	power_io	code	pcv.error:80010050
+Error	UI Devices	80010051	Communication error: Control reported an error.	error	power_io	code	pcv.error:80010051
+Error	UI Devices	80010052	Communication error: UI module has a wrong application version.	error	power_io	code	pcv.error:80010052
+Error	X-Ray Generator	10027274	Application Error: Generator exception occurred	error	generator	code	pcv.error:10027274
+Error	X-Ray Generator	10131357	PoInt: Resonance frequency too low	error	generator	code	pcv.error:10131357
+Error	X-Ray Generator	10131359	PoInt: Gate driver fault	error	generator	code	pcv.error:10131359
+Error	X-Ray Generator	10999900	Programming error: process terminated due to a fatal exception.	error	generator	code	pcv.error:10999900
+Error	X-Ray Generator	10999904	Programming error: postcondition violation.	error	generator	code	pcv.error:10999904
+Information	Acquisition	510020518	Number of received Inull values does not match the number of images. Inull data is corrected.	event	acquisition	tail	pcv.event:510020518
+Information	Acquisition	510020524	XRes not available, call service	event	acquisition	tail	pcv.event:510020524
+Information	Acquisition	510020540	Application name = Cardiac ClarityIQ_Xpertaste Application ID = # Procedure name = Left Coronary # fps (Medium)_XPERtast	utilization	acquisition	info	pcv.procedure:Cardiac ClarityIQ_Xpertaste
+Information	Acquisition	510028974	Detector format automatically selected in SelectProcedure	event	acquisition	tail	pcv.event:510028974
+Information	Collimator	40000201	Application error : SysCAN Collimator Node # disconnected	event	mechanics	tail	pcv.event:40000201
+Information	Collimator	40000202	Application error : SysCAN Collimator Node # disconnected	event	mechanics	tail	pcv.event:40000202
+Information	Collimator	40009920	User msg: WARNING: collimator communication defect	event	mechanics	tail	pcv.event:40009920
+Information	Field Service	620030000	Technical Service is not running  - TsmNt	event	service	tail	pcv.event:620030000
+Information	Field Service	620060050	FSClinicalUI/InstallCertificate is requested.	event	service	tail	pcv.event:620060050
+Information	Field Service	620060051	The FSClinicalUI/InstallCertificate completed successfully.	event	service	tail	pcv.event:620060051
+Information	Field Service	620110039	The RECREATEIMAGESTOREFRONTAL was executed and had result Successful	event	service	tail	pcv.event:620110039
+Information	Field Service	620110040	Command Execution Error Probable cause: Reselect Exam failed. Probably the exam was an EmergencyExam.	event	service	tail	pcv.event:620110040
+Information	Field Service	620999920	User msg: Calibration in progress.	event	service	tail	pcv.event:620999920
+Information	FlexVision	850000003	InfoAlways: Philips.PmsComp.AUI.Cockpit.Private.TsmControl.Component.FieldService.Configuration: Flexvision restart comp	event	imaging	tail	pcv.event:850000003
+Information	Gen Can	750000009	Generic CAN Cfg log message	event	generator	tail	pcv.event:750000009
+Information	Geometry	63001500	ATEM stack event	event	mechanics	tail	pcv.event:63001500
+Information	Image Detector	50001757	Reset is called	event	detector	tail	pcv.event:50001757
+Information	Image Detector	50009500	IDSrvStartDipFRF started	event	detector	tail	pcv.event:50009500
+Information	Image Detector	50009501	IDSrvStartDipFRF successfully started FRF image on the DIP board	event	detector	tail	pcv.event:50009501
+Information	Image Detector	53321605	FD Controller: System has aborted DFA	event	detector	tail	pcv.event:53321605
+Information	Image Detector	53331409	FD Controller: Calibration data has been stored	event	detector	tail	pcv.event:53331409
+Information	Image Processor	70000008	Started recovery actions for error #	event	imaging	tail	pcv.event:70000008
+Information	Misc. IO	100010011	Resetting SIB board	event	power_io	tail	pcv.event:100010011
+Information	Misc. IO	100010016	Unsollicited messages from MPDU disabled -	event	power_io	tail	pcv.event:100010016
+Information	Misc. IO	100062271	Application event: gPDU info: BIST_START	event	power_io	tail	pcv.event:100062271
+Information	Session Manager	760060016	Starting System in FieldService mode	event	software	tail	pcv.event:760060016
+Information	Session Manager	760060017	System startup completed in FieldService mode	event	software	tail	pcv.event:760060017
+Information	Session Manager	760060020	Recycling power to R-Cabinet.	event	software	tail	pcv.event:760060020
+Information	Session Manager	760060021	Power to R-Cabinet is recycled.	event	software	tail	pcv.event:760060021
+Information	Session Manager	760060082	Database stop problem	event	software	tail	pcv.event:760060082
+Information	UI Devices	80029920	User msg: Button active. Release button to complete startup.	event	power_io	tail	pcv.event:80029920
+Information	WinMgmt			trace	os	os_other	
+Information	X-Ray Generator	10112018	XSC: Invalid buffer selected with Prep request	event	generator	tail	pcv.event:10112018
+Information	X-Ray Generator	10112206	XSC: SystemInterface Message Error	event	generator	tail	pcv.event:10112206
+Warning	Acquisition	510008333	Waiting for external service to become operational	warning	acquisition	code	pcv.warning:510008333
+Warning	Acquisition	510020514	CumulativeAreaDose not received from AEP meter within interval.	warning	acquisition	code	pcv.warning:510020514
+Warning	Data Model Translator	670000201	Application error: preparation for image processing failed.	warning	connectivity	code	pcv.warning:670000201
+Warning	Field Service	620000005	Services.SystemController.Utilities.SCAPPLICATION: AutoShutdown Failed.  .Exception: [TargetInvocationException] :Except	warning	service	code	pcv.warning:620000005
+Warning	Field Service	620260006	Image detector failure.	warning	service	code	pcv.warning:620260006
+Warning	Geometry	63001127	Application error: Collision detected [axis=FrtIDR]	warning	mechanics	named	pcv.warning:63001127,pcv.collision:FrtIDR
+Warning	Image Detector	50007101	The chiller status has changed!	warning	detector	code	pcv.warning:50007101
+Warning	Image Detector	50007103	The initial chiller status is not OK!	warning	detector	code	pcv.warning:50007103
+Warning	Image Detector	50007757	The chiller status has changed!	warning	detector	code	pcv.warning:50007757
+Warning	Microsoft-Windows-User Profiles Service		Windows detected your registry file is still in use by other applications or services. The file will be unloaded now. Th	warning	os	os_severity	pcv.warning:os:Microsoft-Windows-User Profiles Service
+Warning	UI Devices	80010001	BIST failed for module.	warning	power_io	code	pcv.warning:80010001
+Warning	UI Devices	80010050	Communication error: Module reported an error.	warning	power_io	code	pcv.warning:80010050
+Warning	UI Devices	80020201	Control is active at startup	warning	power_io	code	pcv.warning:80020201
+Warning	X-Ray Generator	10008978	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10008978
+Warning	X-Ray Generator	10027273	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10027273
+Warning	X-Ray Generator	10110001	XSC: Illegal Message from System	warning	generator	code	pcv.warning:10110001
+Error	Application Error		Faulting application name: ICS.exe, version: <ip>, time stamp: #x<hex>�Faulting module name: ICS.exe, version: <ip>, tim	error	os	os_severity	pcv.error:os:Application Error
+Error	Field Service	620250000	The BODYGUARDSENSORTEST was executed and had result Failure	error	service	code	pcv.error:620250000
+Error	FusionDb		*** ERROR *** Assertion failed: # (<ip>) Attempting shutdown of engine in an unknown state	error	os	os_severity	pcv.error:os:FusionDb
+Error	Geometry	63000298	Application error: Power supply not switched on	error	mechanics	code	pcv.error:63000298
+Error	Geometry	63000319	Application error: Detector collision switch ACTIVE at position #	error	mechanics	code	pcv.error:63000319
+Error	Geometry	63001050	Application error: Motion controller: Position error	error	mechanics	code	pcv.error:63001050
+Error	Graphical UI	650009949	Programming error: process terminated due to a fatal exception.	error	software	code	pcv.error:650009949
+Error	Graphical UI	650009950	Programming error: unspecified exception.	error	software	code	pcv.error:650009950
+Error	Image Detector	50005084	FD Controller interface error	error	detector	code	pcv.error:50005084
+Error	Image Detector	53210233	FD Controller: Flat Detector Subsystem is NOT CONFIGURED for Clinical Application	error	detector	code	pcv.error:53210233
+Error	Image Detector	53211201	FD Controller: Invalid interface item accessed (OD buffer)	error	detector	code	pcv.error:53211201
+Error	Image Detector	53211404	FD Controller: No connection with system controller	error	detector	code	pcv.error:53211404
+Error	Image Detector	53211417	FD Controller: Connection abort by system controller	error	detector	code	pcv.error:53211417
+Error	Image Detector	53230605	FD Controller: Not all required correction file(s) found	error	detector	code	pcv.error:53230605
+Error	Image Detector	53231001	FD Controller: Detector startup timed out.	error	detector	code	pcv.error:53231001
+Error	Image Detector	53231006	FD Controller: Communication error with FD detector	error	detector	code	pcv.error:53231006
+Error	Image Detector	53240804	FD Controller: No communication of FD controller with Temperature Control Unit	error	detector	code	pcv.error:53240804
+Error	Image Detector		Technical Event ID:   #�Description: FD Controller: Flat Detector Subsystem is NOT CONFIGURED for Clinical Application�C	error	detector	os_severity	pcv.error:os:Image Detector
+Error	Image Processor	70000106	Display Device configuration Error	error	imaging	code	pcv.error:70000106
+Error	Image Processor	70000122	Image Disk Error (Read Error)	error	imaging	code	pcv.error:70000122
+Error	Image Processor	70000163	Image Store not created	error	imaging	code	pcv.error:70000163
+Error	Misc. IO	100062605	Service error: PDU M Cab SD card in Write protect mode	error	power_io	code	pcv.error:100062605
+Error	Patient Administration	540000072	Default System Printer not installed	error	software	code	pcv.error:540000072
+Error	X-Ray Generator	10000008	Mismatch between installed and requested Certeray software version	error	generator	code	pcv.error:10000008
+Error	X-Ray Generator	10008383	Application Error: Generator exception occurred	error	generator	code	pcv.error:10008383
+Error	X-Ray Generator	10008851	Application Error: Generator exception occurred	error	generator	code	pcv.error:10008851
+Error	X-Ray Generator	10009048	Application Error: Generator exception occurred	error	generator	code	pcv.error:10009048
+Error	X-Ray Generator	10037274	Application Error: Generator exception occurred	error	generator	code	pcv.error:10037274
+Error	X-Ray Generator	11030204	MIU: Phase fault	error	generator	code	pcv.error:11030204
+Information	Field Service	620000004	Base.Utilities.Config.cache: clearing Config Cache: Philips.PmsMip.Private.Base.Utilities.Config.ConfigurationAccessLaye	event	service	tail	pcv.event:620000004
+Information	Field Service	620110022	The output of Adjustment is SUCCESS..The Adjustment started at #-#-#  #:#:# and finished at #-#-# #:#:#.	event	service	tail	pcv.event:620110022
+Information	Field Service	620190032	The VERIFYIMAGESTORECONSISTENCYFRONTAL was executed and had result Successful	event	service	tail	pcv.event:620190032
+Information	Field Service	620261001	The DETECTORFRONTENDBISTFRONTAL was executed and had result Successful	event	service	tail	pcv.event:620261001
+Information	Field Service	620273501	The output of Adjustment is SUCCESS..The Adjustment started at #-#-#  #:#:# and finished at #-#-# #:#:#.ADPF	event	service	tail	pcv.event:620273501
+Information	Geometry	63001501	ATEM slave device event	event	mechanics	tail	pcv.event:63001501
+Information	Graphical UI	650000050	Error in Xper module Service	event	software	tail	pcv.event:650000050
+Information	Image Detector	50001002	Download start is confirmed	event	detector	tail	pcv.event:50001002
+Information	Image Detector	53231025	FD Controller: Communication of FD controller with FD detector initiated	event	detector	tail	pcv.event:53231025
+Information	Image Detector	53310259	FD Controller: CXA Command Executed	event	detector	tail	pcv.event:53310259
+Information	Image Detector		Technical Event ID:   #�Description: FD Controller: Detector temperature is within range.�Channel Identification: X-Ray 	trace	detector	os_other	
+Information	OK Patient Administration	540019921	Command: StartReportPreview	noise	other	info	
+Information	Userenv		FD#EP#\FusionX	trace	os	os_other	
+Information	XDDS	840000108	Configuration of XDDS service in registry	event	imaging	tail	pcv.event:840000108
+Information	X-Ray Generator	10000005	Time synchronization failed	event	generator	tail	pcv.event:10000005
+Information	X-Ray Generator	10008975	Accepted Generator exception occurred	event	generator	tail	pcv.event:10008975
+Information	X-Ray Generator	11012171	XSC: GD status changed	event	generator	tail	pcv.event:11012171
+Warning	Acquisition	510032769	Graceful degradation: X-ray still possible	warning	acquisition	code	pcv.warning:510032769
+Warning	Data Model Translator	670000400	Warning: Image processing was cancelled.	warning	connectivity	code	pcv.warning:670000400
+Warning	FlexVision	850000001	Process (Philips.PmsComp.AUI.Cockpit.Private.TsmService.Service.TsmService) has stopped unexpectedly, restarting now.	warning	imaging	code	pcv.warning:850000001
+Warning	Image Detector	53230203	FD Controller: System configuration not set	warning	detector	code	pcv.warning:53230203
+Warning	Image Detector		Technical Event ID:   #�Description: FD Controller: System configuration not set�Channel Identification: X-Ray Channel F	warning	detector	os_severity	pcv.warning:os:Image Detector
+Warning	Image Processor	70000140	PC hardware Error	warning	imaging	named	pcv.warning:70000140,pcv.ippc:pc_hardware
+Warning	X-Ray control	20000020	X-ray Generator operation failed	warning	generator	code	pcv.warning:20000020
+Warning	X-Ray Generator	10006768	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10006768
+Warning	X-Ray Generator	10006777	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10006777
+Warning	X-Ray Generator	10008885	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10008885
+Warning	X-Ray Generator	10009049	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10009049
+Warning	X-Ray Generator	10036973	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10036973
+Warning	X-Ray Generator	10056768	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10056768
+Warning	X-Ray Generator	11030103	MIU: Undervoltage on mains power input	warning	generator	code	pcv.warning:11030103
+Error	Acquisition	510710102	Cine Xper Validation Failure	error	acquisition	code	pcv.error:510710102
+Error	Acquisition	510710103	Testshot Lockin Xper Validation Failure	error	acquisition	code	pcv.error:510710103
+Error	Acquisition	510740101	Xper Validation Failure	error	acquisition	code	pcv.error:510740101
+Error	Datamodel	640019909	Programming error: COM method failed.	error	software	code	pcv.error:640019909
+Error	Datamodel	640029912	Programming error: COM server not available.	error	software	code	pcv.error:640029912
+Error	Datamodel	640110031	Programming error: Error in communication with the database.	error	software	code	pcv.error:640110031
+Error	Geometry	63000324	Application error: SAM_CleaLNG Not Calibrated	error	mechanics	code	pcv.error:63000324
+Error	Geometry	63000334	Application error: MCI GetPositionCalibrationData FAILED; retCode = #	error	mechanics	code	pcv.error:63000334
+Error	Image Detector	50005061	No Connection with FD Controller after # seconds	error	detector	code	pcv.error:50005061
+Error	Image Detector	50005075	Read from FD Controller failed	error	detector	code	pcv.error:50005075
+Error	Image Detector	53211206	FD Controller: Interface calls not (yet) possible!	error	detector	code	pcv.error:53211206
+Error	Image Detector	53241021	FD Controller: Ioboard uart timeout while receiving data	error	detector	code	pcv.error:53241021
+Error	Image Detector	53322008	FD Controller: Detector is overheated	error	detector	code	pcv.error:53322008
+Error	Reviewing	520019900	Programming error: process terminated due to a fatal exception.	error	imaging	code	pcv.error:520019900
+Error	Reviewing	520019901	Programming error: unspecified exception.	error	imaging	code	pcv.error:520019901
+Error	Reviewing	520020309	Application Error: The QA module has generated a fatal internal error	error	imaging	code	pcv.error:520020309
+Error	X-Ray Generator	10006689	Application Error: Generator exception occurred	error	generator	named	pcv.error:10006689,pcv.generator_fault:generator_exception
+Error	X-Ray Generator	10058468	Application Error: Generator exception occurred	error	generator	code	pcv.error:10058468
+Error	X-Ray Generator	11034204	ADU: Undervoltage on ADU rail voltage	error	generator	code	pcv.error:11034204
+Information	Acquisition	510020540	Application name = _FS_FSCSys_AlignmentOfTubeCollimatorAssembly Application ID = # Procedure name = FSCSys_AlignmentOfTu	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_AlignmentOfTubeCollimatorAssembly
+Information	Acquisition	510028875	User output: Detector to hot buzzer activated	event	acquisition	tail	pcv.event:510028875
+Information	Acquisition	510028876	User output: Detector to hot buzzer deactivated	event	acquisition	tail	pcv.event:510028876
+Information	X-Ray control	20000008	Reduced performance detected	event	generator	tail	pcv.event:20000008
+Information	 and Yes and No Graphical UI	650000055	Log message from Xper module	trace	other	info	
+Warning	Acquisition	510004101	Programming error: retrieval of capability of command failed	warning	acquisition	code	pcv.warning:510004101
+Warning	Acquisition	510028677	Xper validation failure: Undefined MeasuringField : MeasuringField set to first valid value	warning	acquisition	code	pcv.warning:510028677
+Warning	Image Detector	53222007	FD Controller: Detector temperature is too high	warning	detector	code	pcv.warning:53222007
+Warning	Mercury	210000025	A Mercury board returned invalid information. (assembly code incorrect) The default Mercury board assembly code will be 	warning	other	code	pcv.warning:210000025
+Warning	Misc. IO	100010018	Programming error	warning	power_io	code	pcv.warning:100010018
+Error	Field Service	620110014	Xper Settings Error	error	service	code	pcv.error:620110014
+Error	Field Service	620160002	Failure operating with the X-Ray Generator service	error	service	code	pcv.error:620160002
+Error	Geometry	63000500	Application error: Error on [movement=BeamPropeller]	error	mechanics	code	pcv.error:63000500
+Error	Geometry	63001120	Application error: Clea# POST error [item=FrtLong:ClutchTest],[drive=CleaPropBox]	error	mechanics	code	pcv.error:63001120
+Error	Image Detector	53311404	FD Controller: No connection with system controller	error	detector	code	pcv.error:53311404
+Error	Image Detector	53311417	FD Controller: Connection abort by system controller	error	detector	code	pcv.error:53311417
+Error	Image Processor	70000128	Inconsistent Image Store	error	imaging	code	pcv.error:70000128
+Error	Reviewing	520010000	Programming Error: Error in QAS software	error	imaging	code	pcv.error:520010000
+Error	Reviewing	520010101	Programming Error: Illegal Image Selection	error	imaging	code	pcv.error:520010101
+Error	X-Ray Generator	10028785	Application Error: Generator exception occurred	error	generator	named	pcv.error:10028785,pcv.generator_fault:generator_exception
+Information	Acquisition	510020540	Application name = _FS_FSCSys_#DRA_Prop_calibration Application ID = # Procedure name = _FS_FSCSys_#DRA_Prop_Dodec_L Pro	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_#DRA_Prop_calibration
+Information	Acquisition	510020540	Application name = _FS_FSCSys_#DRA_Roll_calibration Application ID = # Procedure name = _FS_FSCSys_#DRA_Rol_Nurse_Dodec_	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_#DRA_Roll_calibration
+Information	Acquisition	510020540	Application name = _FS_FSCSys_#DRoadmap_Prop_calibration Application ID = # Procedure name = _FS_FSCSys_#DRoadmap_Neurot	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_#DRoadmap_Prop_calibration
+Information	Acquisition	510020540	Application name = _FS_FSCSys_#DRoadmap_Roll_calibration Application ID = # Procedure name = _FS_FSCSys_#DRoadmap_Neurot	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_#DRoadmap_Roll_calibration
+Information	Acquisition	510020540	Application name = _FS_FSCSys_XperCT_headday_gain Application ID = # Procedure name = _FS_FSCSys_gain_head_Abdomen_fast 	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_XperCT_headday_gain
+Information	Acquisition	510020540	Application name = _FS_FSCSys_XperCT_headday_Io Application ID = # Procedure name = _FS_FSCSys_Io_Abdomen_fast Procedure	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_XperCT_headday_Io
+Information	Acquisition	510020540	Application name = _FS_FSCSys_XPerCT_Prop_calibration Application ID = # Procedure name = _FS_FSCSys_XperCT#_Prop_Dodec 	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_XPerCT_Prop_calibration
+Information	Acquisition	510020540	Application name = _FS_FSCSys_XperCT_sideday_gain Application ID = # Procedure name = _FS_FSCSys_gain_Abdomen_Roll_low_d	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_XperCT_sideday_gain
+Information	Acquisition	510020540	Application name = _FS_FSCSys_XperCT_sideday_Io Application ID = # Procedure name = _FS_FSCSys_sideday_Io_Abdomen Proced	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_XperCT_sideday_Io
+Information	Geometry	60000053	SysCAN Geo Communication not available. Problems with SysCAN Geo cable or GSC has been restarted	event	mechanics	tail	pcv.event:60000053
+Information	Graphical UI		Technical Event ID:   #�Description: Execute command: [GTPBUTTON] for control [-] by [TSM] Buttonnr (#) (Pressed). Type 	trace	software	os_other	
+Information	Image Detector	103261043	FDC Board:  Pipeline guarding info [#/#/# #:#:#.#] ID (Acquisition state) counter check failed	event	detector	tail	pcv.event:103261043
+Information	Image Detector	103266025	FDC Board:  Hardware info [#/#/# #:#:#.#] Counters: RX empty cnt      = # TX empty cnt      = # RX imChecker cnt  = # RX	event	detector	tail	pcv.event:103266025
+Information	Misc. IO	100062215	Application event: gPDU info: E#_SW#_Hold	event	power_io	tail	pcv.event:100062215
+Information	Xper Management tool	630030007	Check Xper Selection completed	event	software	tail	pcv.event:630030007
+Warning	Datamodel	640100006	Application error: Bad recorded image list reference(s).	warning	software	code	pcv.warning:640100006
+Warning	Geometry	63001063	Motion controller: Motion network in recovery mode	warning	mechanics	code	pcv.warning:63001063
+Warning	Session Manager	760060082	Database stop problem	warning	software	code	pcv.warning:760060082
+Warning	X-Ray Generator	10028771	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10028771
+Warning	X-Ray Generator	10028778	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10028778
+Warning	X-Ray Generator	10112142	XSC: Grid Leakage Current out of range. Warning	warning	generator	named	pcv.warning:10112142,pcv.generator_fault:grid_leakage
+Warning	X-Ray Generator	10112144	XSC: Rail Voltage out of range. Warning	warning	generator	code	pcv.warning:10112144
+Warning	X-Ray Generator	10130105	MIU: Undervoltage on rail voltage output to PoInt	warning	generator	code	pcv.warning:10130105
+Error	Collimator	40000157	Application error : CollimatorDriver Linear X Shutter Area is not available	error	mechanics	code	pcv.error:40000157
+Error	Collimator	40000158	Application error : CollimatorDriver Linear Y Shutter Area is not available	error	mechanics	code	pcv.error:40000158
+Error	Geometry	63001124	Application error: EtherCat POST error [item=TopologyTest] (#)	error	mechanics	code	pcv.error:63001124
+Error	Geometry	63001131	Application error: AMC [drive=Table_Height_Box] drive internal hardware error	error	mechanics	code	pcv.error:63001131
+Error	Image Detector	50000564	The Mercury log file of the DIP Board contains the following information:	error	detector	code	pcv.error:50000564
+Error	Image Detector	50001013	Driver connection lost	error	detector	code	pcv.error:50001013
+Error	Image Detector	53240816	FD Controller: Tcu status: low temperature fault	error	detector	code	pcv.error:53240816
+Error	Image Detector	53331001	FD Controller: Detector startup timed out.	error	detector	code	pcv.error:53331001
+Error	Image Detector	53331006	FD Controller: Communication error with FD detector	error	detector	code	pcv.error:53331006
+Error	Image Detector	53341021	FD Controller: Ioboard uart timeout while receiving data	error	detector	code	pcv.error:53341021
+Error	Image Processor	70000110	Application Error	error	imaging	code	pcv.error:70000110
+Error	Image Processor	70020004	Application error: Invalid ISB response	error	imaging	code	pcv.error:70020004
+Error	Image Processor	70030006	Application Error: IP Subsystem fatal error	error	imaging	code	pcv.error:70030006
+Error	IPISLib	530019912	Programming error: COM server not available.	error	imaging	code	pcv.error:530019912
+Error	Non-Graphical UI	660040012	Programming error: a function call failed	error	software	code	pcv.error:660040012
+Error	ServApps	830009900	Programming error: process terminated due to a fatal exception.	error	remote_service	code	pcv.error:830009900
+Error	ServApps	830009903	Programming error: precondition violation.	error	remote_service	code	pcv.error:830009903
+Error	X-Ray Generator	10008969	Application Error: Generator exception occurred	error	generator	code	pcv.error:10008969
+Error	X-Ray Generator	10028774	Application Error: Generator exception occurred	error	generator	code	pcv.error:10028774
+Error	X-Ray Generator	10038065	Application Error: Generator exception occurred	error	generator	code	pcv.error:10038065
+Information	Acquisition	510020540	Application name = _FS_FSCSys_DetectorEntrancePlaneAdjustment Application ID = # Procedure name = _FS_FSCSys_DetectorEnt	utilization	acquisition	info	pcv.procedure:_FS_FSCSys_DetectorEntrancePlaneAdjustment
+Information	Graphical UI	650170000	User Customization: Application Started.	event	software	tail	pcv.event:650170000
+Information	Graphical UI	650170001	User Customization: Application Stopped.	event	software	tail	pcv.event:650170001
+Information	Image Detector	50000002	Function canceled	event	detector	tail	pcv.event:50000002
+Information	Image Detector	50000258	Trying to recover from lost or not established communication, resetting	event	detector	tail	pcv.event:50000258
+Information	Image Detector	50002001	Board Configuration version mismatch.	event	detector	tail	pcv.event:50002001
+Information	Image Detector	50004054	This is a detector acceptance log.	event	detector	tail	pcv.event:50004054
+Information	Image Detector	53221605	FD Controller: System has aborted DFA	event	detector	tail	pcv.event:53221605
+Information	Image Detector	53240826	FD Controller: Temperature Control Unit status is Ok	event	detector	tail	pcv.event:53240826
+Information	Image Detector	53331025	FD Controller: Communication of FD controller with FD detector initiated	event	detector	tail	pcv.event:53331025
+Information	Misc. IO	100062144	Application event: gPDU info: E#_HightempT#Reset	event	power_io	tail	pcv.event:100062144
+Information	Session Manager	760060087	Field Service Timeout	event	software	tail	pcv.event:760060087
+Information	X-Ray Generator	10027271	Accepted Generator exception occurred	event	generator	tail	pcv.event:10027271
+Warning	Acquisition	510610011	Device programming failure: X-Ray Generator	warning	acquisition	code	pcv.warning:510610011
+Warning	Collimator	40000103	CollimatorDriver did not detect hardware parts in time	warning	mechanics	code	pcv.warning:40000103
+Warning	Gen Can	750000017	CAN configuration download, restart may be required	warning	generator	code	pcv.warning:750000017
+Warning	Image Detector	50007100	The temperature status of the FDXD detector has changed!	warning	detector	code	pcv.warning:50007100
+Warning	Image Detector	50007102	The initial temperature status of the FDXD detector is not OK!	warning	detector	code	pcv.warning:50007102
+Warning	Image Detector	53310222	FD Controller: Flat Detector Subsystem is NOT AVAILABLE for Clinical Application	warning	detector	code	pcv.warning:53310222
+Warning	Image Detector	103268201	FDC Board:  Calibration failed	warning	detector	code	pcv.warning:103268201
+Warning	Image Detector	103268202	FDC Board:  Calibration warning	warning	detector	code	pcv.warning:103268202
+Warning	Misc. IO	100060008	Temperature Warning event received from MPD	warning	power_io	code	pcv.warning:100060008
+Warning	Reviewing	520010002	Programming Error	warning	imaging	code	pcv.warning:520010002
+Warning	X-Ray Generator	10028773	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10028773
+Error	Acquisition	510800302	Xper Validation Failure	error	acquisition	code	pcv.error:510800302
+Error	Acquisition	510801302	Xper Validation Failure	error	acquisition	code	pcv.error:510801302
+Error	Collimator	40000207	Application error : SysCAN GenCAN not operational	error	mechanics	code	pcv.error:40000207
+Error	Field Service	620110039	The RECREATEIMAGESTOREFRONTAL was executed and had result Failure	error	service	code	pcv.error:620110039
+Error	Image Detector	50002012	Unable to connect to the board	error	detector	code	pcv.error:50002012
+Error	Image Detector	53222017	FD Controller: Detector temperature status unknown	error	detector	code	pcv.error:53222017
+Error	Image Detector	53250005	FD Controller: Communication FlatDetector - FD Controller: serial link error	error	detector	code	pcv.error:53250005
+Error	Image Processor	70000002	Video Processing Chain (VPC) Service startup failed	error	imaging	code	pcv.error:70000002
+Error	Image Processor	70000127	Data loss on Image network IPPC-Host	error	imaging	code	pcv.error:70000127
+Error	Image Processor	70000153	No control network connection Host - Control switch	error	imaging	code	pcv.error:70000153
+Error	SIB	120091340	Exception on SIB: Unhandled exception	error	power_io	code	pcv.error:120091340
+Error	X-Ray Generator	10007469	Application Error: Generator exception occurred	error	generator	code	pcv.error:10007469
+Error	X-Ray Generator	10007751	Application Error: Generator exception occurred	error	generator	code	pcv.error:10007751
+Error	X-Ray Generator	10008379	Application Error: Generator exception occurred	error	generator	code	pcv.error:10008379
+Error	X-Ray Generator	10008855	Application Error: Generator exception occurred	error	generator	code	pcv.error:10008855
+Error	X-Ray Generator	10112143	XSC: Grid Leakage Current out of range. Error	error	generator	code	pcv.error:10112143
+Error	X-Ray Generator	10131216	PoInt: Internal inverter fault	error	generator	code	pcv.error:10131216
+Information	Acquisition	510021401	Emergency Supply expired	event	acquisition	tail	pcv.event:510021401
+Information	Collimator	40000208	SysCAN Collimator GenCAN operational	event	mechanics	tail	pcv.event:40000208
+Information	Gen Can	750000013	Generic CAN PCI packer log message	event	generator	tail	pcv.event:750000013
+Information	Geometry	63000314	BeamCArm movement position calibration event	event	mechanics	tail	pcv.event:63000314
+Information	Image Detector	50009000	Desc: Frontal channel selected File: .\MDPEAppEventLogger.cpp Line:	event	detector	tail	pcv.event:50009000
+Information	LoadPerf		Performance counters for the WmiApRpl (WmiApRpl) service were loaded successfully.�The Record Data contains the new inde	trace	os	os_other	
+Information	UI Devices	80010143	GenCan message	event	power_io	tail	pcv.event:80010143
+Information	X-Ray Generator	10110003	XSC: TCP - Permission denied	event	generator	tail	pcv.event:10110003
+Information	X-Ray Generator	10131302	PoInt: DSP and PLD status	event	generator	tail	pcv.event:10131302
+Warning	Acquisition	510020510	Xper settings validation failure: No licence available for LIH.	warning	acquisition	code	pcv.warning:510020510
+Warning	Acquisition	510020511	Xper settings validation failure: No license available for AutomaticElectronicShutters.	warning	acquisition	code	pcv.warning:510020511
+Warning	Acquisition	510024581	Application warning: Spectral filter unavailable	warning	acquisition	code	pcv.warning:510024581
+Warning	Acquisition	510610050	ATC license not available, ATC functionality disabled	warning	acquisition	code	pcv.warning:510610050
+Warning	Archiving and Networking	570000010	Corrupt Job File :	warning	connectivity	code	pcv.warning:570000010
+Warning	FlexVision	850000000	FlexVisionControlService:ObserverWorker PING(FLEXVISION_PC_CONTROL) is not succeeded after # seconds. Please check if FL	warning	imaging	code	pcv.warning:850000000
+Warning	Misc. IO	100010017	Application error: communication with SIB board failed	warning	power_io	code	pcv.warning:100010017
+Warning	Winlogon		The Windows logon process has failed to spawn a user application. Application name: sethc.exe. Command line parameters: 	warning	os	os_severity	pcv.warning:os:Winlogon
+Warning	X-Ray Generator	10007151	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10007151
+Warning	X-Ray Generator	10007775	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10007775
+Warning	X-Ray Generator	10008349	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10008349
+Warning	X-Ray Generator	10008882	Application Error: Generator exception occurred	warning	generator	code	pcv.warning:10008882
+Information	Image Detector	103266147	FDC Board:  Flat Detector temperature message dump [#/#/# #:#:#.#] Last received temperature message: <#,DE,#,#,#,#B,#,#	event	detector	tail	pcv.event:103266147
+Information	X-Ray Generator	10112101	XSC: Requested emission exceeds adaptation data	event	generator	tail	pcv.event:10112101

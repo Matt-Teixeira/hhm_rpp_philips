@@ -27,3 +27,17 @@ Siemens_Files
 capture_with_re.js
 
 configWriter/*.sql
+
+# utils/ is part of this repo; only its run logs are ignored
+utils/logger/*-log.*
+utils/logger/*/
+# DRY_RUN=1 write records (util/dry_run.js)
+dry_run_output/
+
+# PCT-1b Philips CT: spool, retention, replay and audit copies (never committed).
+# Dev tree: ./state (PHILIPS_CT_STATE_DIR default); release: a host dir outside /opt/apps.
+/state/
+/spool/
+/retained/
+/replayed/
+/done/

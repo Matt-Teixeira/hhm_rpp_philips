@@ -2,12 +2,11 @@
 const db = require("../../../utils/db/pg-pool");
 const pgp = require("pg-promise")();
 const {
-  pg_column_sets: pg_cs,
+  pg_column_sets: pg_cs
 } = require("../../../utils/db/sql/pg-helpers_hhm");
 
 // Node utils
 const fs = require("node:fs");
-const readline = require("readline");
 
 // App utils
 const { philips_re } = require("../../../parse/parsers");
@@ -19,17 +18,20 @@ const {
   getCurrentFileSize,
   getRedisFileSize,
   updateRedisFileSize,
-  push_file_dt_queue,
+  push_file_dt_queue
 } = require("../../../redis/redisHelpers");
 const generateDateTime = require("../../../processing/date_processing/generateDateTimes");
 const { gzip_n_save } = require("../../../util");
 const { dt_now } = require("../../../util/dates");
+// CV-1b (plan §7.2): read as Latin-1, separator restored, PHI masked before matching
+const { read_lines, parse_line, safe_head } = require("./decode");
+const MAX_NO_MATCH_NOTES = 20;
 
 // Logger
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
-  tag: { cal, det, cat },
+  tag: { cal, det, cat }
 } = require("../../../utils/logger/enums");
 
 async function phil_cv_lod_eventlog(
@@ -38,7 +40,6 @@ async function phil_cv_lod_eventlog(
   file_config,
   run_log
 ) {
-  const data_acqu_path = process.env.DATA_STORE_DEV;
   const capture_datetime = dt_now();
   const sme = sysConfigData.id;
   const parsers = file_config.parsers;
@@ -51,13 +52,13 @@ async function phil_cv_lod_eventlog(
   // Extract 'Power-On hours' and 'Commercial Version' data from log file
   const memo_data = [];
 
-  const complete_file_path = `${data_acqu_path}/${sme}/${file_config.file_name}`;
+  const complete_file_path = `${sysConfigData.debian_server_path}/${file_config.file_name}`;
 
   let note = {
     job_id,
     sme,
     file: file_config.file_name,
-    path: complete_file_path,
+    path: complete_file_path
   };
 
   try {
@@ -69,7 +70,7 @@ async function phil_cv_lod_eventlog(
         sme,
         file: file_config.file_name,
         path: complete_file_path,
-        message: "File not found",
+        message: "File not found"
       };
       await addLogEvent(W, run_log, "phil_cv_lod_eventlog", det, note, null);
       return;
@@ -83,7 +84,7 @@ async function phil_cv_lod_eventlog(
       system_id: sme,
       file_name: file_config.file_name,
       last_mod,
-      source: "hhm",
+      source: "hhm"
     };
 
     const prevFileSize = await getRedisFileSize(
@@ -96,7 +97,7 @@ async function phil_cv_lod_eventlog(
     const currentFileSize = await getCurrentFileSize(
       sme,
       fileSizePath,
-      `${data_acqu_path}/${sme}`,
+      sysConfigData.debian_server_path,
       file_config.file_name,
       run_log
     );
@@ -114,11 +115,11 @@ async function phil_cv_lod_eventlog(
         sme,
         file: file_config.file_name,
         delta: delta,
-        message: "Same file size. Do not parse",
+        message: "Same file size. Do not parse"
       };
       await addLogEvent(I, run_log, "phil_cv_lod_eventlog", det, note, null);
       //await update_file_mod_dt(file_metadata);
-      // await push_file_dt_queue(run_log, file_metadata);
+      await push_file_dt_queue(run_log, file_metadata);
       return;
     }
 
@@ -134,50 +135,70 @@ async function phil_cv_lod_eventlog(
       complete_file_path
     );
 
-    // rl is set conditionaly. Holds file data
-    let rl;
-    // prevFileSize will be null if it is new system (first time running rpp).
-    // prevFileSize will be 0 if log has rotated.
-    // In both scenarios, read and parse entire file.
-    if (prevFileSize === null || prevFileSize === 0 || delta !== 0) {
-      rl = readline.createInterface({
-        input: fs.createReadStream(complete_file_path),
-        crlfDelay: Infinity,
-      });
-    }
+    // The whole file is read whenever its size changed (delta !== 0, checked above): a new system
+    // (prevFileSize null), a rotated log (0) or a new on-demand export. Lines are decoded and masked.
 
-    for await (const line of rl) {
-      let matches = line.match(philips_re.cv[parsers[0]]);
-      if (matches === null) {
+    /*     Old condition prior to node data acquisition app
+    if (prevFileSize > 0 && prevFileSize !== null) {
+      const currentFileSize = await getCurrentFileSize(
+        sme,
+        fileSizePath,
+        sysConfigData.hhm_config.file_path,
+        file_config.file_name
+    );
+
+      const delta = currentFileSize - prevFileSize;
+      
+
+      if (delta === 0) {
+        
+        return;
+      }
+
+      let headDelta = await execHead(headPath, delta, complete_file_path);
+
+      rl = headDelta.toString().split(/(?:\r\n|\r|\n)/g);
+    } 
+    */
+
+    let rejected = 0;
+    for await (const line of read_lines(complete_file_path)) {
+      const groups = parse_line(line, philips_re.cv[parsers[0]]);
+      if (groups === null) {
         const isNewLine = blankLineTest(line);
         if (isNewLine) {
           continue;
         } else {
-          let note = {
-            job_id,
-            sme: sme,
-            file: file_config,
-            line,
-            message: "NO MATCH FOUND",
-          };
-          await addLogEvent(
-            W,
-            run_log,
-            "phil_cv_lod_eventlog",
-            det,
-            note,
-            null
-          );
+          // NO RAW TEXT IN THE RUN LOG (review CV1B P1): ONLY THE RECORD HEAD AND LENGTH
+          rejected++;
+          if (rejected <= MAX_NO_MATCH_NOTES) {
+            let note = {
+              job_id,
+              sme: sme,
+              file: file_config.file_name,
+              record_head: safe_head(line),
+              length: line.length,
+              message: "NO MATCH FOUND"
+            };
+            await addLogEvent(
+              W,
+              run_log,
+              "phil_cv_lod_eventlog",
+              det,
+              note,
+              null
+            );
+          }
         }
       } else {
-        matches.groups.system_id = sme;
+        groups.system_id = sme;
 
         const dtObject = await generateDateTime(
           job_id,
-          matches.groups.system_id,
+          groups.system_id,
           file_config.pg_tables[0],
-          matches.groups.host_date,
-          matches.groups.host_time,
+          groups.host_date,
+          groups.host_time,
           sysConfigData.time_zone_id
         );
 
@@ -185,9 +206,8 @@ async function phil_cv_lod_eventlog(
           let note = {
             job_id,
             sme: sme,
-            line,
-            match_group: matches.groups,
-            message: "datetime object null",
+            match_group: groups,
+            message: "datetime object null"
           };
           await addLogEvent(
             W,
@@ -199,31 +219,40 @@ async function phil_cv_lod_eventlog(
           );
         }
 
-        matches.groups.capture_datetime = capture_datetime;
-        matches.groups.host_datetime = dtObject;
+        groups.capture_datetime = capture_datetime;
+        groups.host_datetime = dtObject;
 
-        matches.groups.lod = true;
+        groups.lod = true;
 
-        data.push(matches.groups);
-        if (matches.groups.memo !== "") {
+        data.push(groups);
+        if (groups.memo !== "") {
           memo_data.push({
-            system_id: matches.groups.system_id,
-            memo: matches.groups.memo,
-            host_datetime: matches.groups.host_datetime,
+            system_id: groups.system_id,
+            memo: groups.memo,
+            host_datetime: groups.host_datetime
           });
         }
       }
     }
 
+    if (rejected > MAX_NO_MATCH_NOTES) {
+      note.message = `NO MATCH FOUND for ${rejected} records (the first ${MAX_NO_MATCH_NOTES} logged)`;
+      await addLogEvent(W, run_log, "phil_cv_lod_eventlog", det, { ...note }, null);
+    }
+
+    // NO RECORD MATCHED: STOP WITHOUT UPDATING THE REDIS SIZE, SO THE FILE IS READ AGAIN (review CV1B P2)
+    if (!data.length) {
+      note.message = rejected > 0 ? `All ${rejected} records rejected: not acknowledged` : "No records in file (blank): not acknowledged";
+      await addLogEvent(rejected > 0 ? E : W, run_log, "phil_cv_lod_eventlog", cat, note, null);
+      return;
+    }
+
     // homogenize data to prep for insert to db
     const mappedData = mapDataToSchema(data, philips_cv_eventlog_schema);
 
-    /*
-    console.log("\nmappedData - philips_ct EAL - eal");
-    console.log(`${sme} Length: ${mappedData.length}`);
-    console.log(mappedData[0]);
-    console.log(mappedData[mappedData.length - 1]);
-    */
+    // console.log("\nmappedData - philips_cv");
+    // console.log(sme);
+    // console.log(mappedData[mappedData.length - 1]);
 
     // ** End Parse
 
@@ -253,7 +282,7 @@ async function phil_cv_lod_eventlog(
     await updateRedisFileSize(
       sme,
       updateSizePath,
-      `${data_acqu_path}/${sme}`,
+      sysConfigData.debian_server_path,
       file_config.file_name,
       run_log
     );
