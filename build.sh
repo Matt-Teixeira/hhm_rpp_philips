@@ -4,9 +4,10 @@
 # deviation: THIS APP BUILDS NO IMAGE. It runs ge's shared hhm_rpp image
 # (see CLAUDE.md "KNOWN WARTS"), so this script:
 #
-#   1. Creates ./utils/logger/logs as the CALLING user. The gosu entrypoint is
-#      baked into ge's image and does NO log-dir repair, so if Docker creates
-#      the missing bind source it is root-owned and the first run dies EACCES
+#   1. Creates ./utils/logger/logs (and the dev ./state, the Philips CT
+#      state bind source) as the CALLING user. The gosu entrypoint is baked
+#      into ge's image and does NO log-dir repair, so if Docker creates the
+#      missing bind source it is root-owned and the first run dies EACCES
 #      inside createWriteStream — before any logging exists to say why.
 #   2. npm install at the project root, inside a throwaway node:lts container
 #      as the calling host user, so node_modules lands IN-TREE with ownership
@@ -28,6 +29,15 @@ IMAGE_TAG="$(env_val IMAGE_TAG)"
 
 echo "==> ensure ./utils/logger/logs exists (owned by $(id -un), not created root by Docker)"
 mkdir -p ./utils/logger/logs
+
+# Same reason for the Philips CT state bind source (compose mount 5). Only the
+# dev default is created here: a release dir (absolute, outside /opt/apps) is
+# pre-created svc:docker 2775 by the owner, never by a build.
+STATE_DIR="$(env_val PHILIPS_CT_STATE_DIR)"; STATE_DIR="${STATE_DIR:-./state}"
+case "$STATE_DIR" in
+    /*) echo "==> PHILIPS_CT_STATE_DIR $STATE_DIR is absolute: not created here (owner pre-creates it svc:docker 2775)" ;;
+    *)  echo "==> ensure $STATE_DIR exists (owned by $(id -un))"; mkdir -p "$STATE_DIR" ;;
+esac
 
 echo "==> npm install (in-tree, as $(id -un))"
 docker run --rm \

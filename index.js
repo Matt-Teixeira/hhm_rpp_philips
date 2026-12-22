@@ -2,6 +2,9 @@
 require("dotenv").config();
 const pgp = require("pg-promise")();
 const pgPool = require("./utils/db/pg-pool");
+// DRY_RUN=1 -> read-only (util/dry_run.js): must be installed before any job
+// module runs a query. A no-op when DRY_RUN is unset.
+require("./util/dry_run").install();
 const philips_parser = require("./jobs/Philips");
 const update_file_datetimes = require("./jobs/aux_jobs/update_file_datetimes");
 const delete_old_db_files = require("./jobs/aux_jobs/clear_old_db_files");
@@ -234,6 +237,11 @@ const onBoot = async () => {
             // BACKLOG REMAINING) AND SO A LOCK-BUSY RUN CAN MARK ITSELF
             // "skipped" INSTEAD OF REPORTING A CLEAN SUCCESS IT DIDN'T EARN.
             await delete_old_db_files(run_log);
+        } else if (shell_value[0] === "PHILIPS_CT_REPLAY") {
+            // PCT-1b operator command, never scheduled:
+            //   node index.js PHILIPS_CT_REPLAY <state root>/retained/philips_ct/<SME>/<folder>
+            // A bad argument or a busy spool lock throws -> failed, exit 1.
+            await require("./jobs/Philips/CT/run").replay(process.argv[3], run_log);
         } else if (shell_value[0] === "reset_daily_system_totals") {
             await reset_daily_system_totals();
         } else {
@@ -249,7 +257,15 @@ const onBoot = async () => {
                 throw err;
             }
 
-            const system_array = await pgPool.any(queryString);
+            let system_array = await pgPool.any(queryString);
+
+            // FOR TESTING: ONLY_SME=SME01138,SME19034 LIMITS THE RUN TO THOSE
+            // SYSTEMS. NEVER SET IN A SCHEDULED .env.
+            if (process.env.ONLY_SME) {
+                const only = process.env.ONLY_SME.split(",").map((s) => s.trim());
+                system_array = system_array.filter((system) => only.includes(system.id));
+                console.log(`ONLY_SME: running ${system_array.length} system(s): ${only.join(",")}`);
+            }
 
             for await (const system of system_array) {
 
@@ -257,6 +273,20 @@ const onBoot = async () => {
 
                 const job_id = uuidv4();
                 await determineManufacturer(job_id, system, run_log);
+            }
+
+            // PHILIPS CV INSIGHT STAGE (PLAN-PHILIPS-CV-INSIGHTS.md §10): AFTER
+            // EVERY SYSTEM'S INGEST. OFF UNLESS INSIGHT_PHILIPS_CV_ENABLED=true;
+            // OFF, IT LOADS NOTHING, OPENS NO CONNECTION AND LOGS NOTHING. NEVER
+            // RUNS UNDER DRY_RUN. IT NEVER REJECTS: ITS FAILURES ARE ERROR EVENTS
+            // (-> partial).
+            if (shell_value[0] === "PHILIPS_CV") {
+                try {
+                    const { run_philips_cv_insight } = require("./insight/philips_cv");
+                    await run_philips_cv_insight(run_log, addLogEvent);
+                } catch (error) {
+                    await addLogEvent(E, run_log, "run_philips_cv_insight", cat, null, error);
+                }
             }
         }
     } catch (error) {

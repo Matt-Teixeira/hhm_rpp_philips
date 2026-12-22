@@ -41,6 +41,37 @@ else
     esac
 fi
 
+# PHILIPS CT STATE (PCT-1b spool/retained/replayed/done, compose mount 5).
+# Durable pending work: a release copy must keep it OUTSIDE /opt/apps, which
+# build-release.sh wipes. Same bind-source rule as LOG_DIR.
+STATE_DIR="$(env_val PHILIPS_CT_STATE_DIR)"; STATE_DIR="${STATE_DIR:-./state}"
+case "$STATE_DIR" in
+    /opt/apps/*) error "PHILIPS_CT_STATE_DIR $STATE_DIR is under /opt/apps — build-release.sh would wipe the CT spool; use /opt/resources/state/hhm_rpp_philips" ;;
+    /*) : ;;
+    *) [ -d .git ] || error "PHILIPS_CT_STATE_DIR $STATE_DIR is relative in a release copy — it would sit in /opt/apps and be wiped by the next release" ;;
+esac
+if [ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ]; then
+    ok "PHILIPS_CT_STATE_DIR $STATE_DIR writable ($(stat -c '%U:%G %a' "$STATE_DIR"))"
+elif [ -d "$STATE_DIR" ]; then
+    error "PHILIPS_CT_STATE_DIR $STATE_DIR exists but is not writable by $(id -un) ($(stat -c '%U:%G %a' "$STATE_DIR"))"
+else
+    case "$STATE_DIR" in
+        /*) error "PHILIPS_CT_STATE_DIR $STATE_DIR does not exist — create it svc:docker 2775 before the first run" ;;
+        *) error "PHILIPS_CT_STATE_DIR $STATE_DIR does not exist — run: bash build.sh" ;;
+    esac
+fi
+# From the dev tree: the directory the NEXT release will use must exist first.
+if [ -d .git ]; then
+    REL_STATE="$(grep -E '^#RELEASE:PHILIPS_CT_STATE_DIR=' .env 2>/dev/null | head -1 | cut -d= -f2- | sed -e 's/[[:space:]]\+#.*$//' -e 's/[[:space:]]*$//' | tr -d "'\"")"
+    if [ -z "$REL_STATE" ]; then
+        error ".env: no #RELEASE:PHILIPS_CT_STATE_DIR= line — the release would keep the CT spool in /opt/apps (wiped on every release); see .env.example"
+    elif [ -d "$REL_STATE" ]; then
+        ok "release PHILIPS_CT_STATE_DIR $REL_STATE exists ($(stat -c '%U:%G %a' "$REL_STATE"))"
+    else
+        warn "release PHILIPS_CT_STATE_DIR $REL_STATE does not exist — create it svc:docker 2775 before the next build-release.sh"
+    fi
+fi
+
 DATA_STORE_DEV="$(env_val DATA_STORE_DEV)"
 if [ -n "$DATA_STORE_DEV" ] && [ -d "$DATA_STORE_DEV" ]; then
     ok "DATA_STORE_DEV $DATA_STORE_DEV exists ($(find "$DATA_STORE_DEV" -maxdepth 1 -type d -name 'SME*' 2>/dev/null | wc -l) SME* dirs)"
@@ -102,6 +133,21 @@ else
     # VNS3_IP/VNS3_PW are deliberately NOT in this list: kept in .env by owner
     # decision 2026-08-26 (keep-and-document, CLAUDE.md KNOWN WARTS). The
     # Azure PG_* block is commented out, so ^KEY= cannot match it.
+    # PHILIPS CV INSIGHT STAGE: off unless exactly "true". On, it writes only as
+    # the insight_writer login, so both keys must be set (it would ERROR every
+    # PHILIPS_CV run otherwise). Values are never printed.
+    if [ "$(env_val INSIGHT_PHILIPS_CV_ENABLED)" = "true" ]; then
+        if [ -n "$(env_val INSIGHT_PG_USER)" ] && [ -n "$(env_val INSIGHT_PG_PW)" ]; then
+            ok ".env: Philips CV insight ON (INSIGHT_PG_USER / INSIGHT_PG_PW set, masked)"
+        else
+            error ".env: INSIGHT_PHILIPS_CV_ENABLED=true but INSIGHT_PG_USER / INSIGHT_PG_PW are not both set"
+        fi
+    else
+        ok ".env: Philips CV insight off (INSIGHT_PHILIPS_CV_ENABLED is not 'true')"
+    fi
+    for testing_only in DRY_RUN ONLY_SME; do
+        [ -n "$(env_val "$testing_only")" ] && warn ".env: $testing_only is set — testing only, never in a scheduled .env"
+    done
     for retired in LOGGER RUN_ENV RUN_USER DATA_STORE_STAGING TUNNEL_RESET_APP DEV_HHM_FILES STAGING_HHM_FILES PROD_HHM_FILES PG_HOST PG_PORT PG_DB PG_USER PG_PW DOCKER_GID UID_0 UID_1 UID_2; do
         grep -q "^$retired=" .env && warn ".env: retired key $retired still present — remove it (see .env.example)"
     done

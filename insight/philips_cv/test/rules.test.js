@@ -197,12 +197,19 @@ test("registry: the 17 keys of migration 010, one dim vocabulary each", () => {
 });
 
 // ---------------------------------------------------------------- vendored db.js
+// Docker paradigm (S4 merge, 2026-12-22): ge's adapted db.js (PGHOST family and fail-closed TLS through
+// utils/db/pg-env.js), as on hhm_rpp_ge DEV_docker f67ae2b. pg-env.js is vendored with it.
 test("insight/db.js is hhm_rpp_ge's insight/db.js, byte-identical", () => {
   const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
   const mine = sha(path.join(__dirname, "../../db.js"));
-  assert.strictEqual(mine, "b675a13e550f61f5da20190cf46128c9e28588acb6b94a31aa3cc873adbfa08e");
+  assert.strictEqual(mine, "7260ba2655e49f2694a9b9ad2c160d94aef31d7744152581faa078fbb118c82d");
   const ge = path.join(os.homedir(), "hep3/hhm_rpp_ge/insight/db.js");
   if (fs.existsSync(ge)) assert.strictEqual(mine, sha(ge), "hhm_rpp_ge changed its db.js: re-vendor and update the checksum");
+});
+
+test("utils/db/pg-env.js is hhm_rpp_ge's utils/db/pg-env.js, byte-identical (ge DEV_docker f67ae2b)", () => {
+  const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+  assert.strictEqual(sha(path.join(__dirname, "../../../utils/db/pg-env.js")), "0dd3f46f8861df5ddb68d2e8ac987999e5071adf2351513514365ae73997924d");
 });
 
 test("reports group fullest first; empty outputs join the first report", () => {

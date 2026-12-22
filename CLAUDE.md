@@ -22,12 +22,13 @@ triggered on a schedule, not a long-running service.
 
 | argv | what it does | status |
 | --- | --- | --- |
-| `PHILIPS_CT` | CT eal/events parsing + `gzip_n_save` → `log.saved_files` | **live** — `:15/:45` |
-| `PHILIPS_CV` | CV eventlog parsing | **live** — `:15/:45` |
+| `PHILIPS_CT` | CT `.csv` parser (PCT-1b): spool → one transaction per snapshot (rows + `log.saved_files` receipt) | **live** — `:15/:45` |
+| `PHILIPS_CV` | CV eventlog parsing (CV-1b) + the Philips CV insight stage (off by default) | **live** — `:15/:45` |
 | `PHILIPS_MRI_MONITOR_1`–`5` | MRI monitor deltas (Redis size cursor) | **live** — `:15/:45` |
 | `PHILIPS_MRI_RMMU_1`–`5` | MRI rmmu history/magnet/cryogenic | **live** — `:15/:45` |
 | `PHILIPS_MRI_LOG_1`–`5` | MRI logcurrent (`--max-old-space-size=4096`) | **live** — `:15/:45` |
 | `delete_old_files` | `log.saved_files` 48 h batched retention (advisory-locked) | **live** — `:05/:35` |
+| `PHILIPS_CT_REPLAY <dir>` | re-ingest a retained CT snapshot (`/state/retained/philips_ct/<SME>/<folder>`) | operator only — never scheduled |
 | `file_dt` | update file datetimes | **dead** — no cron entry, no runs in record; stays dead (standing decision) |
 | `reset_daily_system_totals` | daily totals reset | **dead** — no cron entry, no runs in record; stays dead |
 
@@ -91,7 +92,47 @@ runs each — the schedule is live and healthy.
   `TUNNEL_RESET_APP` (points at a script that does not exist), the `pm2`
   dependency, and raw `console.log` debug dumps in job files that bypass
   `LOGGER_MODE`. NOT museum: `util/gzip_file.js` (`gzip_n_save`) is live —
-  CT jobs write `log.saved_files` through it.
+  CV and MRI jobs write `log.saved_files` through it. CT no longer does: its
+  receipt is inserted inside the ingest transaction (`jobs/Philips/CT/save.js`).
+
+## Pre-docker DEV merged (S4, 2026-12-22)
+
+The pre-docker `DEV` branch was merged ONCE at the owner-agreed cut-off
+`4b21c55`; `DEV` is frozen from there and new Philips work lands on
+DEV_docker first (`PROD`/`STAGING` stay at `b12f28c`). Design records for
+what came in live in the repo root: `PLAN-PHILIPS-CT-INSIGHTS.md` (PCT-1b),
+`PLAN-PHILIPS-CV-INSIGHTS.md` (CV-1b … CV-6), `PLAN-PHILIPS-MRI-*` (drafts);
+code comments cite their sections. Adaptations made at the merge: the docker
+wiring below, ge's `insight/db.js` + `utils/db/pg-env.js` (PGHOST family,
+fail-closed TLS), and DEV's `index.js` / `utils/` / redis ^4 NOT taken.
+
+- **Philips CT state (`/state`).** PCT-1b keeps durable pending work
+  (`spool/`, bad input `retained/`, `replayed/`, audit copies `done/`) under
+  `PHILIPS_CT_STATE_ROOT`, which compose sets to the container path `/state`.
+  The host side is `PHILIPS_CT_STATE_DIR` (LOG_DIR-style): dev `./state`
+  (gitignored, created by `build.sh`), release
+  `/opt/resources/state/hhm_rpp_philips` (owner pre-creates it
+  `svc:docker 2775`). It must stay OUTSIDE `/opt/apps` — `build-release.sh`
+  wipes the release dir; `preflight-check.sh` refuses a state dir there.
+  Dev and release have separate spools; both share the Redis done-hashes
+  (`<SME>.<file>`), and ingest's rule P diffs against the DB, so a snapshot
+  ingested by one is matched, not duplicated, by the other.
+- **Order with data_acquisition (PCT-C).** `config.log` already names
+  `EALInfo.csv` / `Events.csv`. The csv parser skips a system silently while
+  those files don't exist. data_acquisition may start publishing them (PCT-C)
+  only AFTER this parser is released: the old byte-offset parser would have
+  misread a whole-file csv snapshot.
+- **Philips CV insight stage** (`insight/philips_cv`, hooked after the
+  PHILIPS_CV system loop). Off unless `INSIGHT_PHILIPS_CV_ENABLED=true`; off,
+  it loads nothing and logs nothing. Prerequisites before turning it on:
+  hhm_rpp_ge's migrations 010–012 on the DB, the `insight_writer` login in
+  `INSIGHT_PG_USER` / `INSIGHT_PG_PW`. Findings (CV-4) have their own switch,
+  `INSIGHT_PHILIPS_CV_FINDINGS_ENABLED`. `insight/stage_wrapper.js` is vendored
+  byte-identical from hhm_rpp_ge — change it there, then copy.
+- **Testing aids** (never in a scheduled `.env`): `DRY_RUN=1` (reads only;
+  writes recorded to `./dry_run_output/`), `ONLY_SME=SME…,SME…`.
+- **Tests:** `node:test`, run in the shared image with no network:
+  `docker run --rm --network none -u $(id -u):$(id -g) -e HOME=/tmp -v "$PWD":/workspace -w /workspace --entrypoint node hhm_rpp:svc --test $(git ls-files '*.test.js')`
 
 ## Running
 

@@ -34,11 +34,21 @@ services:
       # 4) PostgreSQL server certificate (read-only). PG_SSLMODE=verify-full
       #    reads it at PG_SSL_PATH; the pool fails closed if it is missing.
       - /opt/resources/ssl:/opt/resources/ssl:ro
+
+      # 5) Philips CT state (PCT-1b: spool/, retained/, replayed/, done/),
+      #    read-write. Durable pending work and the audit copies: it must
+      #    outlive releases, so the release points it OUTSIDE /opt/apps
+      #    (build-release.sh wipes that). Host dir from .env, LOG_DIR-style;
+      #    a missing value defaults to the dev tree's ./state.
+      - ${PHILIPS_CT_STATE_DIR:-./state}:/state
     environment:
       # Intentionally unset in .env: empty -> baked entrypoint defaults to svc
       # (one place decides the production identity). Dev runs pass it on the
       # command line. ':-' silences the compose WARN.
       RUN_USER: ${RUN_USER:-}
+      # The CT spool (jobs/Philips/CT/spool.js) always writes the container
+      # path; PHILIPS_CT_STATE_DIR decides where that lands on the host.
+      PHILIPS_CT_STATE_ROOT: /state
       # Keep npm's cache ephemeral (avoids permission issues on bind mounts)
       NPM_CONFIG_CACHE: /tmp/.npm
     networks:

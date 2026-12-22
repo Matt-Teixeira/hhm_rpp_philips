@@ -126,7 +126,7 @@ async function dry_run(db, { from, to, system = null, log = () => {} }) {
 // Typed confirmation before any writer run (as GE's insight CLIs).
 async function confirm(db, { what = "EXTRACT", apply = true, input = process.stdin, out = (s) => process.stdout.write(s) } = {}) {
   const t = await db.one("SELECT current_database() AS db, current_user AS usr");
-  out(`target: database=${t.db} host=${process.env.PG_HOST} user=${t.usr} — Philips CV ${what} ${apply ? "APPLY (writes)" : "REHEARSAL (rolled back)"}\n`);
+  out(`target: database=${t.db} host=${process.env.PGHOST || process.env.PG_HOST} user=${t.usr} — Philips CV ${what} ${apply ? "APPLY (writes)" : "REHEARSAL (rolled back)"}\n`);
   const rl = readline.createInterface({ input, terminal: false });
   const it = rl[Symbol.asyncIterator]();
   const ask = async (q) => {

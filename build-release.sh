@@ -233,7 +233,9 @@ echo "==> releasing $APP_NAME  commit: $GIT_SHA  ->  $DEST"
 # (b) this repo's gitignored bulk — gitignored files pass the guard but WOULD
 # be copied by tar: dev run logs (./utils/logger/logs, *-log.*.json) and the
 # .gitignore's dev-junk patterns (*.log, *.txt — covers docs/cron.txt —
-# *.txe, *.output, *.pem, *.crt, deltaStore, test_data). Patterns are
+# *.txe, *.output, *.pem, *.crt, deltaStore, test_data), plus the dev tree's
+# Philips CT state (./state, and the pre-docker in-tree spool/ retained/
+# replayed/ done/) and DRY_RUN records (./dry_run_output). Patterns are
 # deliberately NARROW: no tracked file matches any of them (verified via
 # git ls-files 2026-08-26), and '*-log.*.json' cannot match package.json /
 # package-lock.json. Verify exclude changes by diffing `tar -tf` output,
@@ -257,6 +259,12 @@ sudo tar -C "$SRC" \
     --exclude='*.crt' \
     --exclude='./deltaStore' \
     --exclude='./test_data' \
+    --exclude='./state' \
+    --exclude='./spool' \
+    --exclude='./retained' \
+    --exclude='./replayed' \
+    --exclude='./done' \
+    --exclude='./dry_run_output' \
     -cf - . | sudo tar -C "$DEST" -xf -
 
 # --- 3. Apply #RELEASE: overrides to the DEPLOYED .env ------------------------

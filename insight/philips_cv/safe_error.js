@@ -16,7 +16,8 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function mask(text) {
   let s = String(text == null ? "" : text);
-  for (const k of ["PG_HOST", "REDIS_IP"]) {
+  // docker paradigm keys (PGHOST family, REDIS_HOST) and the pre-docker names, so an old .env is masked too
+  for (const k of ["PGHOST", "PG_HOST", "REDIS_HOST", "REDIS_IP"]) {
     const v = process.env[k];
     if (v && v.length >= 3) s = s.replace(new RegExp(escape(v), "g"), "<host>");
   }

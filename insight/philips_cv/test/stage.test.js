@@ -643,17 +643,21 @@ test("cli stage: --rehearse only; the database name is asked before the rehearsa
 
 // ---------------------------------------------------------------- the root hook (Q48)
 
-test("root index.js: one hook, inside the PHILIPS_CV branch, after the system loop, before the run log is written", () => {
+test("root index.js: one hook, inside the PHILIPS_CV branch, after the system loop, before the run is finalized", () => {
+  // DEV_docker's index.js (S4 merge): the run log is persisted by finalizeRun() in onBoot's `finally`, so the
+  // hook must sit inside the try, after the system loop: a failure there is an ERROR event (-> partial), never
+  // an escape that skips the system loop or the run_outcome event.
   const src = fs.readFileSync(ROOT_INDEX, "utf8");
-  const from = src.indexOf("    // Philips CV insight stage (PLAN-PHILIPS-CV-INSIGHTS.md §10)");
+  const from = src.indexOf("            // PHILIPS CV INSIGHT STAGE (PLAN-PHILIPS-CV-INSIGHTS.md §10)");
   const branch = src.indexOf('if (shell_value[0] === "PHILIPS_CV") {', from);
   assert.ok(from > 0 && branch > from && src.slice(from, branch).split("\n").slice(0, -1).every((l) => l.trim().startsWith("//")), "the comment sits directly above");
-  const block = src.slice(from, src.indexOf("\n    }\n", branch) + 6);
+  const block = src.slice(from, src.indexOf("\n            }\n", branch) + 14);
   assert.match(block, /const \{ run_philips_cv_insight \} = require\("\.\/insight\/philips_cv"\);\n\s+await run_philips_cv_insight\(run_log, addLogEvent\);/);
   assert.match(block, /addLogEvent\(E, run_log, "run_philips_cv_insight", cat, null, error\)/);
   const loop = src.indexOf("await determineManufacturer(job_id, system, run_log);");
-  const flush = src.indexOf("await dbInsertLogEvents(pgp, run_log);\n    await writeLogEvents(run_log);\n\n    console.timeEnd();");
-  assert.ok(loop > 0 && loop < from && from < flush, "loop < hook < flush");
+  const catcher = src.indexOf("    } catch (error) {\n        fatal_error = error;");
+  const finalize = src.indexOf("await finalizeRun(run_log, fatal_error);", catcher);
+  assert.ok(loop > 0 && loop < from && from < catcher && catcher < finalize, "loop < hook < onBoot catch < finalizeRun");
   const rest = src.slice(0, from) + src.slice(from + block.length);
   assert.doesNotMatch(rest, /insight\/philips_cv|run_philips_cv_insight|stage_wrapper|INSIGHT_PHILIPS_CV/);
 });
@@ -671,7 +675,8 @@ test("Codex CV-5 P2-1: connection errors carry the host / IP in their MESSAGE: m
     new Error(`Hostname/IP does not match certificate's altnames: Host: ${HOST}. is not in the cert's altnames: DNS:other-synth.example.internal`),
     new Error(`timeout expired connecting to ${HOST}`),
   ];
-  await withEnv({ PG_HOST: HOST }, async () => {
+  // the docker .env names the DB host PGHOST (PG_HOST is the pre-docker name, still masked: see below)
+  await withEnv({ PGHOST: HOST, PG_HOST: undefined }, async () => {
     for (const err of cases) {
       const run_log = { run_id: RUN_LOG.run_id, log_events: [] };
       await on(() => run_philips_cv_insight(run_log, addLogEvent, { connect: () => { throw err; }, stage: fakeStage() }));
@@ -698,8 +703,14 @@ test("Codex CV-5 P2-1: connection errors carry the host / IP in their MESSAGE: m
   assert.strictEqual(mask("canceling statement due to statement timeout"), "canceling statement due to statement timeout");
   assert.strictEqual(mask("source row 134107797 at 2026-11-03T12:30:45 outside its span"), "source row 134107797 at 2026-11-03T12:30:45 outside its span");
   assert.strictEqual(mask("connect ECONNREFUSED 10.20.30.40:5432"), "connect ECONNREFUSED <ip>");
-  // a host that is not PG_HOST (a typo in .env, a replica): masked by its DNS error code
-  await withEnv({ PG_HOST: undefined, REDIS_IP: undefined }, async () => {
+  // every configured host key is masked by value, docker and pre-docker names alike
+  for (const k of ["PGHOST", "PG_HOST", "REDIS_HOST", "REDIS_IP"]) {
+    await withEnv({ PGHOST: undefined, PG_HOST: undefined, REDIS_HOST: undefined, REDIS_IP: undefined, [k]: "cfg-synth-host" }, async () => {
+      assert.strictEqual(mask("timeout expired connecting to cfg-synth-host"), "timeout expired connecting to <host>", k);
+    });
+  }
+  // a host that is not configured (a typo in .env, a replica): masked by its DNS error code
+  await withEnv({ PGHOST: undefined, PG_HOST: undefined, REDIS_HOST: undefined, REDIS_IP: undefined }, async () => {
     assert.strictEqual(mask("getaddrinfo ENOTFOUND replica-synth.example.internal"), "getaddrinfo ENOTFOUND <host>");
     assert.strictEqual(mask("getaddrinfo EAI_AGAIN replica-synth"), "getaddrinfo EAI_AGAIN <host>");
   });
