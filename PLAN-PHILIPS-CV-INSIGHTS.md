@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-22):** **CV-5 CLOSED** (§10.14): five clean days met over the break, 38/38 verify PASS, verify-derive PASS; the stage stays on (`b12f28c`). CV-6 viewer: 011 applied on prod, page built and verified, awaits your review (§11.9). **CV-4 findings: design drafted (§12), Q68–Q86 open**; evidence `~/philips_cv_evidence/cv4/`. Note from §12: once CV-4 writes findings, the CV-5 rehearsal check `OTHERS_SQL` (`insight/philips_cv/stage.js`) must leave out the `philips_cv` / `pcv_` rows. Migration number: CV-4 (Q83) and MRI-1 both want 012.
+**Next (2026-12-22):** **CV-5 CLOSED** (§10.14): five clean days met over the break, 38/38 verify PASS, verify-derive PASS; the stage stays on (`b12f28c`). CV-6 page reviewed: OK (Q67, 2026-12-22). **CV-4 findings: Q68–Q86 AGREED 2026-12-22; build next (§12.7 step 2)**; evidence `~/philips_cv_evidence/cv4/`. Note from §12: once CV-4 writes findings, the CV-5 rehearsal check `OTHERS_SQL` (`insight/philips_cv/stage.js`) must leave out the `philips_cv` / `pcv_` rows. Migration number: CV-4 (Q83) and MRI-1 both want 012.
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -2081,17 +2081,17 @@ No P1. All findings accepted and fixed (uncommitted at writing):
   `sme_reports/out/Avante-Philips-CV-Insights-Internal-2026-12-11.html`, 1.83 MB (load 3.9 s, build 1.3 s).
   Scanned: no hash, e-mail or IP (the three address-shaped strings are software versions).
 - **`verify.js`** on the real views: 0 differences in 4,951 comparisons; `--probe` caught 20 of 20 planted errors.
-- **Left:** your review (Q67: the fleet view, then the busiest system, a biplane, and the one with the most no-data
+- **Q67 review: page OK (you, 2026-12-22)**, on the rebuild of 2026-12-22 (`sme_reports/out/Avante-Philips-CV-Insights-Internal-2026-12-22.html`; verify 0 / 4,956, probe 20 / 20). Was left: your review (Q67: the fleet view, then the busiest system, a biplane, and the one with the most no-data
   days). `PHILIPS_CV_INLINE_VIEWS` is dev-only and now unused; remove it in the next page change.
 
 ---
 
-## 12. CV-4: findings — design (drafted 2026-12-11, read-only; for review)
+## 12. CV-4: findings — design (drafted 2026-12-11; Q68–Q86 AGREED 2026-12-22: the recommendation in each)
 
 **What CV-4 is** (§2 item 8, §4): rules that turn `insight.philips_cv_daily` into open / resolved findings in the shared
 `insight.findings` (`source = 'philips_cv'`, keys `pcv_*`), replayed over the history first, then kept current by the
 stage. Precedent (read only): `hhm_rpp_ge` PLAN-CV §10 (GE CV-4), PLAN-MRI §9 (MRI-4), PLAN-CT §14, and the code in
-`insight/findings/` (`state.js`, the fold) and `insight/cv/findings/`, `insight/mri/findings/`. **Q68–Q86 are open.**
+`insight/findings/` (`state.js`, the fold) and `insight/cv/findings/`, `insight/mri/findings/`. **Q68–Q86 AGREED 2026-12-22** (you accepted the recommendation in each).
 Nothing was built, committed or written; every number below comes from read-only queries.
 
 **Evidence:** `~/philips_cv_evidence/cv4/` (README is the index: `sql/` → `out/`, the replay in `js/`). Read through
@@ -2241,7 +2241,7 @@ concern (Q86), not a rule change.
 - **Shared code:** none changed in `hhm_rpp_ge` except the migration (Q82). `OTHERS_SQL` in Philips `stage.js` scoped
   (§12.1).
 
-### 12.5 Questions (Q68–Q86; recommendation first)
+### 12.5 Questions (Q68–Q86) — AGREED 2026-12-22 (the recommendation in each)
 
 - **Q68. The rule set.** **Recommended:** rules 1–8 of §12.2 with their thresholds, and the §12.3 data-only list.
   - Not chosen: fewer rules now (storm, X-ray not possible, tube / generator only). Rules 5–7 are cheap, internal and
