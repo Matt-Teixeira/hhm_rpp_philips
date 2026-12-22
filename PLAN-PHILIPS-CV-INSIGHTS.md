@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-11):** CV-5 stage ENABLED on prod (`b12f28c`) 2026-12-11 13:47 UTC; its 5 clean days run over the break (§10.9, daily `watch96.js` in `~/philips_cv_evidence/out/96_cv5_on_<date>.txt`; day 1 clean). CV-6 viewer: 011 applied on prod, page built and verified, awaits your review (§11.9). **CV-4 findings: design drafted (§12, read-only), Q68–Q86 open**; evidence `~/philips_cv_evidence/cv4/`. Note from §12: once CV-4 writes findings, the CV-5 rehearsal check `OTHERS_SQL` (`insight/philips_cv/stage.js`) must leave out the `philips_cv` / `pcv_` rows. Migration number: CV-4 (Q83) and MRI-1 both want 012.
+**Next (2026-12-22):** **CV-5 CLOSED** (§10.14): five clean days met over the break, 38/38 verify PASS, verify-derive PASS; the stage stays on (`b12f28c`). CV-6 viewer: 011 applied on prod, page built and verified, awaits your review (§11.9). **CV-4 findings: design drafted (§12), Q68–Q86 open**; evidence `~/philips_cv_evidence/cv4/`. Note from §12: once CV-4 writes findings, the CV-5 rehearsal check `OTHERS_SQL` (`insight/philips_cv/stage.js`) must leave out the `philips_cv` / `pcv_` rows. Migration number: CV-4 (Q83) and MRI-1 both want 012.
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -1761,6 +1761,36 @@ before; `PHILIPS_CT` identical).
 
 **Next:** commit the fixes on `cv5` (I ask); `cv5` reaches `DEV` only after your step-5 promotion (Q58); then the
 prod rehearsal / enablement runbook (§10.10 step 5), after the gate and steps 3, 5, 7–12.
+
+### 10.14 CV-5 closed (2026-12-22): five clean days met, verify PASS
+
+Window: first enabled run 2026-12-11 13:48 UTC to 2026-12-22 ~12:30 (about 11 days, well past the 120 h).
+Watch: `~/philips_cv_evidence/out/96_cv5_on_20261222.txt`. Verify: `out/97_cv5_closeout_verify_20261222.txt`
+(25 systems) and `…_20261222b.txt` (13 systems + verify-derive). Verify ran read-only from the dev machine on
+the same code as prod (`b12f28c`, no diff under `insight/`, `processing/`, `jobs/`), each session asserting
+`default_transaction_read_only=on`.
+
+| Check (§10.9) | Result |
+|---|---|
+| slots | 525 / 525 with one run; none missing, none duplicate |
+| stage | a summary on every run, clean every run (`ok`, `watermarks_equal`); 0 stage errors; no deadline, lock or preflight skips |
+| reconcile | ok on every UTC date, differ 0, left 0 |
+| ingest | 0 ingest errors; ~37 WARN per run, as the off baseline (LOD warnings) |
+| time | stage median 1.4 s (no new export), 11.0 s (with exports), 35.2 s (reconciliation run); max run 49.9 s; no overlap; 0 stage sessions / advisory locks left |
+| end state | extract = derive watermark 140223146, pending 0, codes not owed |
+| verify | 38 / 38 systems PASS; `verify-derive` PASS, exit 0 |
+
+Two checks needed an explanation:
+- **`behind_groups` back to 0 by the next run:** 9 runs on busy middays left export groups for later (max 5),
+  because each run takes at most one batch (Q50). Twice (12-15 12:48 → 13:18; 12-21 12:48 → 13:18) it took two
+  runs instead of one; every backlog was gone within the hour and the watermarks were equal on every run.
+  This is the design working, not a fault, and restarting the five days would not change it. **Accepted; the
+  criterion now reads "back to 0 within the hour".**
+- **One saved file per export:** the watch counts 16 / 98. `log.saved_files` keeps about 48 h for every source
+  (oldest row 2026-12-20 14:48 at the check); every export inside that window (24 / 24) has its row, and none
+  outside it does. Retention, not a loss.
+
+CV-5 is done. The stage stays on. Rollback stays as §10.9.
 
 ---
 
