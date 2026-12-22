@@ -92,13 +92,17 @@ const FOREIGN_SQL = `SELECT system_id, finding_key, source FROM insight.findings
 const INVENTORY_SQL = `
   WITH f AS (SELECT system_id, host_local::date AS d FROM insight.philips_cv_facts GROUP BY 1, 2),
        y AS (SELECT DISTINCT system_id, local_day AS d FROM insight.philips_cv_daily),
+       -- uncovered: sw_version rows come from the export metadata's host time (A6), not from the logged lines, so
+       -- their day need not be in a span; no rule reads them.
+       yc AS (SELECT DISTINCT system_id, local_day AS d FROM insight.philips_cv_daily
+              WHERE NOT (metric_key = 'pcv.inventory' AND dim LIKE 'sw\\_version=%')),
        c AS (SELECT DISTINCT s.system_id, g.d::date AS d FROM insight.philips_cv_export_spans s
-             CROSS JOIN LATERAL generate_series(s.lo::date, s.hi::date, interval '1 day') AS g(d))
+             CROSS JOIN LATERAL generate_series(date_trunc('day', s.lo), date_trunc('day', s.hi), interval '1 day') AS g(d))
   SELECT coalesce(f.system_id, y.system_id) AS system_id, to_char(coalesce(f.d, y.d), 'YYYY-MM-DD') AS day,
          CASE WHEN y.d IS NULL THEN 'facts_only' ELSE 'daily_only' END AS kind
   FROM f FULL JOIN y USING (system_id, d) WHERE f.d IS NULL OR y.d IS NULL
   UNION ALL
-  SELECT y.system_id, to_char(y.d, 'YYYY-MM-DD'), 'uncovered' FROM y LEFT JOIN c USING (system_id, d) WHERE c.d IS NULL
+  SELECT yc.system_id, to_char(yc.d, 'YYYY-MM-DD'), 'uncovered' FROM yc LEFT JOIN c USING (system_id, d) WHERE c.d IS NULL
   ORDER BY 1, 2`;
 const inventory_lines = (rows) => {
   const per = new Map();

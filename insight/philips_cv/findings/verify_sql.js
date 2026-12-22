@@ -24,10 +24,11 @@ const WARNING_EXCLUDED = "'10000007','10006689','10007780','10008974','10028785'
 
 const FINDINGS_SQL = `
 WITH
+-- All in timestamp / date (spans are device wall clock), so no step depends on the session TimeZone.
 cov AS (
   SELECT s.system_id, g.d::date AS d, max(least(s.hi, g.d + interval '86399 seconds')) AS b
   FROM insight.philips_cv_export_spans s
-  CROSS JOIN LATERAL generate_series(s.lo::date, s.hi::date, interval '1 day') AS g(d)
+  CROSS JOIN LATERAL generate_series(date_trunc('day', s.lo), date_trunc('day', s.hi), interval '1 day') AS g(d)
   GROUP BY 1, 2
 ),
 dd AS (
@@ -134,7 +135,7 @@ isl AS (
 ),
 windowed AS (
   SELECT isl.system_id, isl.k AS finding_key, isl.severity, o.start_at AS opened_at, r.d AS resolved_day, r.start_at AS resolved_at,
-         isl.observed, isl.baseline, lt.start_at - interval '6 days' AS window_start, lt.start_at + interval '1 day' AS window_end,
+         isl.observed, isl.baseline, ((lt.d - 6)::timestamp AT TIME ZONE 'UTC') AS window_start, ((lt.d + 1)::timestamp AT TIME ZONE 'UTC') AS window_end,
          isl.opened_day, isl.last_trip_day, isl.trip_days::int AS trip_days, coalesce(r.d, o.max_d) AS data_through
   FROM isl
   JOIN dd o ON o.system_id = isl.system_id AND o.d = isl.opened_day
@@ -171,7 +172,7 @@ events AS (
   SELECT ev3.system_id, 'pcv_tube_changed' AS finding_key, 'info' AS severity, o.start_at AS opened_at,
          CASE WHEN ev3.next_open IS NOT NULL AND (ev3.by_days IS NULL OR ev3.next_open < ev3.by_days) THEN ev3.next_open ELSE ev3.by_days END AS resolved_day,
          NULL::double precision AS observed, NULL::double precision AS baseline,
-         o.start_at AS window_start, o.start_at + interval '30 days' AS window_end, ev3.open_d AS opened_day, o.max_d
+         o.start_at AS window_start, ((o.d + 30)::timestamp AT TIME ZONE 'UTC') AS window_end, ev3.open_d AS opened_day, o.max_d
   FROM ev3 JOIN dd o ON o.system_id = ev3.system_id AND o.d = ev3.open_d
 ),
 alls AS (

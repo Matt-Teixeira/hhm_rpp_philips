@@ -2477,3 +2477,31 @@ Commits and pushes to DEV / dev: I do them (your permission, 2026-12-22), after 
   - Known limit: `stage --rehearse` on this database FAILs by construction. Its full derive rebuild replaces the
     loaded daily, because the fixture's facts are placeholders. The findings steps inside its runs saw the real
     daily: 99, 0 changes. On `ir_cv4` it PASSes.
+
+**Review (2026-12-22, one independent pass; closed).** No serious findings. It confirmed four things:
+- Nothing can touch other sources' rows or the non-`pcv_` catalog.
+- Locks and rollback hold.
+- The rules match §12.2 / §12.4.
+- The SQL check shares no assumption with the JS.
+
+Five low findings, all fixed:
+1. The `findings` rehearsal ran in READ COMMITTED. A GE job committing during it could make the fingerprint check
+   FAIL. → REPEATABLE READ, as the stage rehearsal and GE MRI already use.
+   - The same issue in GE CV's findings rehearsal is newly reachable now that Philips writes rows → also REPEATABLE
+     READ (GE repo).
+2. `verify-findings` read on several snapshots. → one read-only REPEATABLE READ transaction.
+3. The "every daily day covered" check counted `sw_version` rows. Their day comes from the export metadata's host
+   time (A6), not a span, so one could block every run. → left out of that check; no rule reads them.
+4. The job state's `stats.error` was not masked. → `safe_message`, as derive.
+5. The independent SQL depended on the session TimeZone. → timestamp / date arithmetic only.
+
+Proven locally (`cv4/rehearse/review_fixes.sh`):
+- `verify-findings` PASS with the session and node in America/New_York, and in Asia/Kolkata / Pacific/Auckland;
+- a `sw_version` row on an uncovered day is not flagged, and any other uncovered row still is;
+- a `ge_ct` update committed during the rehearsal: still PASS, `others_unchanged`;
+- `stage --rehearse` on `ir_cv4`: PASS.
+
+Prod, read-only, before 012 (`out/98_cv4_verify_preprod_20261222.txt`):
+- inventory PASS;
+- independent SQL 99 findings;
+- the table and catalog are still empty, as expected.

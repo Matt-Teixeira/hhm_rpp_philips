@@ -148,7 +148,7 @@ const print = (o) => console.log(JSON.stringify(o, null, 2));
 
 async function main() {
   const a = args(process.argv.slice(2));
-  const { connect } = require("../db");
+  const { connect, pgp } = require("../db");
   const load = require("./load");
   const ro = a.cmd === "dry-run" || a.cmd === "verify" || a.cmd === "verify-derive" || a.cmd === "verify-findings" || (a.cmd === "reconcile" && !a.apply);
   const db = connect(ro ? "readonly" : "writer", { statementTimeoutMs: 1800000, applicationName: "insight_philips_cv" });
@@ -193,7 +193,9 @@ async function main() {
     }
     if (a.cmd === "verify-findings") {
       await assert_read_only(db);
-      const r = await db.task((c) => require("./findings/verify").run_verify(c, { log: (s) => console.log(s) }));
+      // One read-only snapshot: a stage run committing meanwhile cannot make the reads disagree.
+      const mode = new pgp.txMode.TransactionMode({ tiLevel: pgp.txMode.isolationLevel.repeatableRead, readOnly: true });
+      const r = await db.tx({ mode }, (c) => require("./findings/verify").run_verify(c, { log: (s) => console.log(s) }));
       console.log(`verify-findings (read-only): ${r.ok ? "PASS" : "FAIL"}`);
       if (!r.ok) process.exitCode = 1;
       return;

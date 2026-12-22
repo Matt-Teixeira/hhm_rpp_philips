@@ -24,6 +24,8 @@
 // record, nothing pending, codes paid); device days with facts = days in philips_cv_daily, and every daily
 // day covered (./verify.js INVENTORY_SQL).
 const { pgp } = require("../../db");
+const { safe_message } = require("../safe_error");
+const REHEARSAL_TX_MODE = new pgp.txMode.TransactionMode({ tiLevel: pgp.txMode.isolationLevel.repeatableRead });
 const { replay_system } = require("../../findings/state");
 const load = require("../load");
 const { DERIVE_JOB } = require("../pending");
@@ -180,7 +182,7 @@ async function findings_step(conn, { systems = null, run_id = null, started_at =
     if (!systems) await conn.tx((t) => write_job(t, { run_id, started_at, status: "ok", stats, watermark_id: through }));
     return { ok: true, stats, watermark: systems ? null : through, after: await conn.one(COUNTS_SQL) };
   } catch (e) {
-    const stats = { ...totals(results), ms: Date.now() - t0, error: e.message, done: results.map((r) => r.system_id) };
+    const stats = { ...totals(results), ms: Date.now() - t0, error: safe_message(e), done: results.map((r) => r.system_id) };
     if (!systems) await conn.tx((t) => write_job(t, { run_id, started_at, status: "error", stats })).catch(() => {});
     throw e;
   }
@@ -217,7 +219,9 @@ async function run_findings(db, { mode, systems = null, run_id = null, log = () 
       log(`  ${label} (${((Date.now() - t0) / 1000).toFixed(1)}s): findings ${tt.findings} (${tt.open} open); inserted ${tt.inserted}, updated ${tt.updated}, deleted ${tt.deleted}, unchanged ${tt.unchanged}`);
       return { results, totals: tt };
     };
-    return conn.tx(async (t) => {
+    // REPEATABLE READ (as the stage rehearsal): one snapshot, so a GE job committing its own findings meanwhile
+    // cannot change the before / after fingerprints of the other sources.
+    return conn.tx({ mode: REHEARSAL_TX_MODE }, async (t) => {
       const before = await t.one(COUNTS_SQL);
       const others_before = await t.one(OTHERS_SQL);
       log(`before (inside the transaction): ${JSON.stringify(before)}`);
