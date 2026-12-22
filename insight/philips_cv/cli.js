@@ -27,6 +27,13 @@
 //       (or every system with --full), then the codes if owed.
 //   node insight/philips_cv/cli.js verify-derive
 //       READ-ONLY. Daily, codes, the leak check and the derived queries against independent SQL / JS.
+//   node insight/philips_cv/cli.js findings [--apply]
+//       CV-4 (§12). As insight_writer; every run replays every system (Q79). Without --apply: a rehearsal in ONE
+//       transaction that is rolled back (two passes, a truncated pass then a full one, a pass from empty,
+//       verify-findings on the uncommitted rows); asks for the database name; prints the findings. With --apply
+//       (database name, then APPLY): one transaction per system, then job_state 'philips_cv_findings'.
+//   node insight/philips_cv/cli.js verify-findings
+//       READ-ONLY. Stored findings against the independent SQL, the pcv_* catalog, invariants, the evidence check.
 // Output: counts, system ids, metric keys and closed-vocabulary dims only (§8.6).
 const crypto = require("crypto");
 const readline = require("readline");
@@ -44,7 +51,7 @@ function prev_month(now = new Date()) {
 function args(argv, now = new Date()) {
   const a = { cmd: "dry-run", apply: false, full: false, rehearse: false, system: null, batches: null, from: null, to: null };
   let i = 0;
-  if (["verify", "reconcile", "derive", "verify-derive", "stage"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
+  if (["verify", "reconcile", "derive", "verify-derive", "stage", "findings", "verify-findings"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
   const val = (k) => { const v = argv[++i]; if (v === undefined) throw new Error(`${k} needs a value`); return v; };
   for (; i < argv.length; i++) {
     const k = argv[i];
@@ -64,6 +71,8 @@ function args(argv, now = new Date()) {
   if (a.cmd === "derive" && (a.system || a.batches || a.from || a.to)) throw new Error("derive takes only --apply and --full");
   if (a.cmd === "derive" && a.full && !a.apply) throw new Error("--full needs --apply (the rehearsal always rebuilds in full)");
   if (a.cmd === "verify-derive" && argv.length > 1) throw new Error("verify-derive takes no options");
+  if (a.cmd === "verify-findings" && argv.length > 1) throw new Error("verify-findings takes no options");
+  if (a.cmd === "findings" && (a.system || a.batches || a.from || a.to)) throw new Error("findings takes only --apply (every run replays every system, Q79)");
   if (a.cmd === "dry-run" && a.apply) a.cmd = "apply";
   if (argv.includes("--dry-run") && a.apply) throw new Error("--dry-run and --apply exclude each other");
   if (a.cmd === "verify" && (a.apply || a.batches || a.from || a.to)) throw new Error("verify takes only --system");
@@ -141,7 +150,7 @@ async function main() {
   const a = args(process.argv.slice(2));
   const { connect } = require("../db");
   const load = require("./load");
-  const ro = a.cmd === "dry-run" || a.cmd === "verify" || a.cmd === "verify-derive" || (a.cmd === "reconcile" && !a.apply);
+  const ro = a.cmd === "dry-run" || a.cmd === "verify" || a.cmd === "verify-derive" || a.cmd === "verify-findings" || (a.cmd === "reconcile" && !a.apply);
   const db = connect(ro ? "readonly" : "writer", { statementTimeoutMs: 1800000, applicationName: "insight_philips_cv" });
   try {
     if (a.cmd === "dry-run") {
@@ -182,6 +191,27 @@ async function main() {
       }
       return;
     }
+    if (a.cmd === "verify-findings") {
+      await assert_read_only(db);
+      const r = await db.task((c) => require("./findings/verify").run_verify(c, { log: (s) => console.log(s) }));
+      console.log(`verify-findings (read-only): ${r.ok ? "PASS" : "FAIL"}`);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
+    if (a.cmd === "findings") {
+      const { run_findings } = require("./findings/run");
+      await confirm(db, { what: "FINDINGS", apply: a.apply });
+      const r = await run_findings(db, { mode: a.apply ? "apply" : "rehearse", run_id: crypto.randomUUID(), log: (s) => console.log(s) });
+      if (r.skipped) { print(r); process.exitCode = 1; return; }
+      if (r.rows) print_findings(r.rows);
+      const { rows, ...rest } = r;
+      print(rest);
+      if (!a.apply) {
+        console.log(`findings rehearsal (rolled back): ${r.ok ? "PASS" : "FAIL"}`);
+        if (!r.ok) process.exitCode = 1;
+      }
+      return;
+    }
     if (a.cmd === "stage") {
       const { rehearse_stage } = require("./stage");
       await confirm(db, { what: "STAGE", apply: false });
@@ -215,4 +245,14 @@ async function main() {
 
 if (require.main === module) main().catch((e) => { console.error(`FAILED: ${require("./safe_error").safe_message(e)}`); process.exitCode = 2; });
 
-module.exports = { args, dry_run, confirm, prev_month };
+// One line per finding: system, key, severity, opened day, status / resolved day, data_through, observed.
+function print_findings(rows) {
+  const xs = [...rows].sort((a, b) => (a.system_id + a.finding_key + a.opened_at).localeCompare(b.system_id + b.finding_key + b.opened_at));
+  console.log("system_id\tfinding_key\tseverity\topened\tstatus\tdata_through\tobserved");
+  for (const r of xs) {
+    console.log([r.system_id, r.finding_key, r.severity, r.evidence.opened_day, r.status === "open" ? "open" : `resolved ${r.evidence.resolved_day}`,
+      r.data_through, r.observed === null ? "" : r.observed].join("\t"));
+  }
+}
+
+module.exports = { args, dry_run, confirm, prev_month, print_findings };

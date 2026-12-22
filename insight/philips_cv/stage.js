@@ -10,6 +10,10 @@
 //                  the attached months against its exports row; at most one repair batch
 //   2. extract   : at most one batch from the 'philips_cv_extract' watermark (Q50), then the software-version facts
 //   3. derive    : every pending system, then the codes if owed (§9.2); derive's watermark = the extract one (Q52)
+//   4. findings  : CV-4 (§12, Q84), only with INSIGHT_PHILIPS_CV_FINDINGS_ENABLED=true (exactly; absent = off, so a
+//                  findings rollback never stops extract and derive) and only when derive is caught up (else
+//                  skipped for this run, not a failure): every system replayed, only differences written
+//                  (./findings/run.js), job state 'philips_cv_findings'
 //
 // A step runs only if the one before it succeeded; each catches up from its own state next run.
 // Logged fields are counts, ids, watermarks, metric keys and closed-vocabulary dims only (§10.7).
@@ -32,7 +36,9 @@ const STEPS = {
   reconcile: (conn, o) => load.reconcile_step(conn, { ...o, max_batches: MAX_BATCHES }),
   extract: (conn, o) => load.extract_step(conn, { ...o, max_batches: MAX_BATCHES }),
   derive: (conn, o) => derive.derive_step(conn, o),
+  findings: (conn, o) => require("./findings/run").stage_step(conn, o),
 };
+const findings_enabled = () => process.env.INSIGHT_PHILIPS_CV_FINDINGS_ENABLED === "true";
 
 // The extract apply preflight (limited writer, schema >= 10, both grants, pcv.* catalog = registry), plus an
 // extract watermark: the stage continues from the manual applies, it never starts one (§10.4).
@@ -56,7 +62,8 @@ const state_equal = (s) => !!s && s.watermarks[JOBS[0]] !== null && s.watermarks
 // One stage run on conn (the wrapper's connection, or the rehearsal's transaction: each step's transactions
 // are then savepoints). Never throws for a step failure: { ok: false, failed, error }.
 //   reconcile: "auto" (when due) | "force" | "off";  locked: the caller already holds philips_cv_backfill.
-async function run_stage(conn, { now = new Date(), run_id = null, reconcile = "auto", locked = false, log = () => {}, steps = STEPS } = {}) {
+//   findings: "auto" (the switch) | true (the rehearsal) | false.
+async function run_stage(conn, { now = new Date(), run_id = null, reconcile = "auto", locked = false, findings = "auto", log = () => {}, steps = STEPS } = {}) {
   const today = utc_day(now);
   const started_at = new Date();
   const out = { today, steps: {}, ok: true, failed: null, error: null, watermarks: null, watermarks_equal: false };
@@ -88,6 +95,18 @@ async function run_stage(conn, { now = new Date(), run_id = null, reconcile = "a
     } catch (e) {
       if (out.ok) Object.assign(out, { ok: false, failed: "watermarks", error: e });
     }
+    if (out.ok && (findings === true || (findings === "auto" && findings_enabled()))) {
+      const t0 = Date.now();
+      if (!out.watermarks_equal) out.steps.findings = { skipped: "derive not caught up", ms: 0 };
+      else {
+        try {
+          out.steps.findings = { ...(await steps.findings(conn, { run_id, started_at })), ms: Date.now() - t0 };
+        } catch (e) {
+          out.steps.findings = { error: safe_message(e), ms: Date.now() - t0 };
+          Object.assign(out, { ok: false, failed: "findings", error: e });
+        }
+      }
+    }
     return out;
   } finally {
     if (!locked) await conn.one("SELECT pg_advisory_unlock(hashtext($1)) AS ok", [BACKFILL_LOCK]).catch(() => {});
@@ -116,6 +135,11 @@ function summarize(name, s) {
       daily: { deleted: ran.reduce((n, d) => n + d.deleted, 0), inserted: ran.reduce((n, d) => n + d.inserted, 0) },
       codes: x.codes && x.codes.skipped ? "skipped" : x.codes ? x.codes.codes : null, pending_after: Object.keys(s.pending_after || {}) };
   }
+  if (name === "findings") {
+    if (s.skipped) return { ms: s.ms, skipped: s.skipped };
+    const x = s.stats;
+    return { ms: s.ms, to: s.watermark, systems: x.systems, findings: x.findings, open: x.open, inserted: x.inserted, updated: x.updated, deleted: x.deleted };
+  }
   return { ms: s.ms };
 }
 
@@ -138,9 +162,10 @@ function step_warnings(name, s) {
 // ---------------------------------------------------------------- rehearsal
 
 // Everything that is not Philips CV: must be the same before and after the stage. Philips CV writes no catalog
-// row (010 owns them, Q26) and no finding yet, so both catalogs and the findings are compared whole.
+// row (migrations own them, Q26, Q82), so both catalogs are compared whole; its findings (source philips_cv,
+// CV-4) are left out of the findings fingerprint.
 const OTHERS_SQL = `SELECT
-  (SELECT md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) FROM (SELECT * FROM insight.findings) x) AS findings,
+  (SELECT md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) FROM (SELECT * FROM insight.findings WHERE source <> 'philips_cv') x) AS findings,
   (SELECT md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) FROM (SELECT * FROM insight.finding_catalog) x) AS finding_catalog,
   (SELECT md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) FROM (SELECT * FROM insight.metric_catalog) x) AS metric_catalog,
   (SELECT md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) FROM (SELECT * FROM insight.job_state WHERE left(job_name, 11) <> 'philips_cv_') x) AS job_state`;
@@ -171,11 +196,15 @@ function run_record(label, res) {
 //   no rows  : one run with nothing new (what most runs are)
 // then, on the uncommitted state: pending derive = full rebuild (fingerprints), verify-derive, `verify` for the
 // systems the runs touched (all-history verify is too long for one transaction, runbook step 10), every
-// non-Philips row unchanged. After the ROLLBACK: the Philips CV job state (watermarks, pending, reconcile row)
-// is re-read and must be unchanged. deps (tests only): { steps, verify_stored, verify_derive }.
+// non-Philips row unchanged. With the CV-4 migration applied (schema >= findings MIN_SCHEMA_VERSION), every run
+// also runs the findings step whatever the switch says (Q84: rehearse before enabling), and verify-findings
+// checks the uncommitted findings. After the ROLLBACK: the Philips CV job state (watermarks, pending,
+// reconcile row, findings) is re-read and must be unchanged.
+// deps (tests only): { steps, verify_stored, verify_derive, verify_findings }.
 async function rehearse_stage(db, { log = () => {}, now = () => new Date(), max_runs = REHEARSAL_MAX_RUNS, deps = {} } = {}) {
   const verify_stored = deps.verify_stored || require("./verify").verify_stored;
   const verify_derive = deps.verify_derive || require("./verify_derive").verify_derive;
+  const verify_findings = deps.verify_findings || ((t, o) => require("./findings/verify").run_verify(t, o));
   return db.task(async (conn) => {
     const a = await conn.one("SELECT pg_try_advisory_lock(hashtext($1)) AS got", [LOCK_KEY]);
     if (!a.got) return { skipped: "another Philips CV extract / stage holds insight_philips_cv" };
@@ -184,7 +213,8 @@ async function rehearse_stage(db, { log = () => {}, now = () => new Date(), max_
       if (!b.got) return { skipped: "the backfill tool holds philips_cv_backfill (Q34): try again after it" };
       try {
         const pre = await stage_preflight(conn);
-        log(`preflight: user=${pre.user} schema_version=${pre.schema_version}`);
+        const with_findings = deps.steps ? !!deps.steps.findings : pre.schema_version >= require("./findings/run").MIN_SCHEMA_VERSION;
+        log(`preflight: user=${pre.user} schema_version=${pre.schema_version}; findings step ${with_findings ? "included (whatever the switch)" : "not included (CV-4 migration not applied)"}`);
         const job_before = (await conn.one(JOB_STATE_SQL)).h;
         const res = await conn.tx({ mode: REHEARSAL_TX_MODE }, async (t) => {
           const before = { state: await read_state(t), counts: await t.one(COUNTS_SQL) };
@@ -192,7 +222,7 @@ async function rehearse_stage(db, { log = () => {}, now = () => new Date(), max_
           log(`before (inside the transaction): ${JSON.stringify(before)}`);
           const runs = [];
           const go = async (label, opts) => {
-            const r = run_record(label, await run_stage(t, { now: now(), run_id: crypto.randomUUID(), locked: true, steps: deps.steps, ...opts }));
+            const r = run_record(label, await run_stage(t, { now: now(), run_id: crypto.randomUUID(), locked: true, findings: with_findings, steps: deps.steps, ...opts }));
             runs.push(r);
             log(`${r.label}: ${r.ok ? "ok" : `FAILED at ${r.failed}: ${r.error}`}, ${r.ms} ms; watermarks ${JSON.stringify(r.watermarks)}${r.watermarks_equal ? " (equal)" : " NOT EQUAL"}`);
             for (const [k, s] of Object.entries(r.steps)) log(`  ${k}: ${JSON.stringify(s)}`);
@@ -253,6 +283,12 @@ async function rehearse_stage(db, { log = () => {}, now = () => new Date(), max_
           checks.verify.ms = Date.now() - t3;
           checks.verify.ok = !checks.verify.failed.length;
           log(`verify on the rehearsed facts, ${touched.length} touched systems (${checks.verify.ms} ms): ${checks.verify.ok ? "ok" : `FAIL ${JSON.stringify(checks.verify.failed)}`}`);
+          if (with_findings) {
+            const t4 = Date.now();
+            const vf = await verify_findings(t, { log: () => {} });
+            checks.verify_findings = { ok: vf.ok, findings: vf.stored, ms: Date.now() - t4, every_run: runs.every((r) => r.steps.findings && !r.steps.findings.error && !r.steps.findings.skipped) };
+            log(`verify-findings on the rehearsed findings (${checks.verify_findings.ms} ms): ${vf.ok ? "ok" : "FAIL"}, ${vf.stored} findings; findings step ran on every run: ${checks.verify_findings.every_run}`);
+          }
           const others_after = await t.one(OTHERS_SQL);
           const others_differ = Object.keys(others_after).filter((k) => others_after[k] !== others_before[k]);
           checks.others_unchanged = { same: !others_differ.length, differs: others_differ };
@@ -261,7 +297,8 @@ async function rehearse_stage(db, { log = () => {}, now = () => new Date(), max_
           log(`after (inside the transaction): ${JSON.stringify(after)}`);
           const ok = checks.watermarks_equal_after_each_run && checks.reconcile_left === 0 && !checks.derive_left.pending.length && !checks.derive_left.codes_owed
             && checks.derive_pending_eq_full.same && checks.verify_derive.ok
-            && checks.verify.ok && checks.others_unchanged.same;
+            && checks.verify.ok && checks.others_unchanged.same
+            && (!with_findings || (checks.verify_findings.ok && checks.verify_findings.every_run));
           throw Object.assign(new Error("ROLLBACK (rehearsal)"), { rehearsal: { preflight: pre, before, after, runs, checks, ok } });
         }).catch((e) => {
           if (e.rehearsal) return { rolled_back: true, ...e.rehearsal };

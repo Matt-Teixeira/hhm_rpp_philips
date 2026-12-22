@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-22):** **CV-5 CLOSED** (§10.14): five clean days met over the break, 38/38 verify PASS, verify-derive PASS; the stage stays on (`b12f28c`). CV-6 page reviewed: OK (Q67, 2026-12-22). **CV-4 findings: Q68–Q86 AGREED 2026-12-22; build next (§12.7 step 2)**; evidence `~/philips_cv_evidence/cv4/`. Note from §12: once CV-4 writes findings, the CV-5 rehearsal check `OTHERS_SQL` (`insight/philips_cv/stage.js`) must leave out the `philips_cv` / `pcv_` rows. Migration number: CV-4 (Q83) and MRI-1 both want 012.
+**Next (2026-12-22):** **CV-5 CLOSED** (§10.14); the stage stays on (`b12f28c`). CV-6 page reviewed: OK (Q67). **CV-4 findings: Q68–Q86 AGREED; built and rehearsed locally (§12.8)**: Philips `insight/philips_cv/findings/` + GE migration `012_philips_cv_findings` (MRI-1 moves to 013). Next: one review of both (§12.7 step 4), then the prod steps (`~/philips_cv_evidence/PROD-STEPS-CV4.md`).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -2026,7 +2026,7 @@ Q42's 1 s, so they can become plain views.
 6. A real build, then Codex reviews (data-model, page).
 7. Your review.
 
-I ask before every commit, in either repo.
+Commits and pushes to DEV / dev: I do them (your permission, 2026-12-22), after a privacy scan.
 
 011 is independent of the CV-5 five clean days: new views only, no table or stage change. It can be applied
 during them.
@@ -2233,7 +2233,7 @@ concern (Q86), not a rule change.
   those forms (as CV-3 check C).
 - **Modes** (Q79): each run replays, from its first covered day, every system whose daily changed since the last
   findings run (derive's pending protocol records them), and makes that system's `philips_cv` rows exactly the replay.
-  `--replay` does every system.
+  `--replay` does every system. *Built differently (§12.8): every run replays every system.*
 - **Interlocks (as GE CV, with its P2 fix):** runs only as `insight_writer`; schema ≥ the CV-4 migration; a successful
   `philips_cv_derive` on record, no pending days, codes paid; covered days with facts = days in daily, both ways.
 - **Stage** (Q84): a findings step after derive in the CV-5 stage, behind its own switch; job state
@@ -2384,4 +2384,96 @@ concern (Q86), not a rule change.
 6. The stage step (Q84), after CV-5's five days: `stage --rehearse`, you enable, five clean days.
 7. CV-6b (Q86).
 
-I ask before every commit, in either repo.
+Commits and pushes to DEV / dev: I do them (your permission, 2026-12-22), after a privacy scan.
+
+### 12.8 Build (2026-12-22; §12.7 steps 2–3)
+
+**What was built.**
+- Philips (`hhm_rpp_philips`):
+  - `insight/findings/{state,rules,context}.js`: GE's fold, vendored byte-identical (GE `63377f7`); the checksums are
+    tested.
+  - `insight/philips_cv/findings/`:
+    - `context.js`: covered days, series, exclusion lists 23 / 29;
+    - `rules.js`: the 8 rules of §12.2, v1;
+    - `load.js`;
+    - `run.js`: preflight, per-system transaction, job state `philips_cv_findings`, rehearsal;
+    - `verify_sql.js` / `verify.js`: independent SQL, invariants, evidence check, inventory, catalog check.
+  - `cli.js`:
+    - `findings`: a rehearsal, rolled back;
+    - `findings --apply`;
+    - `verify-findings`: read-only.
+  - `stage.js`:
+    - the findings step behind `INSIGHT_PHILIPS_CV_FINDINGS_ENABLED=true`; it runs only when derive is caught up;
+    - `OTHERS_SQL` leaves out `philips_cv` rows;
+    - `stage --rehearse` includes the step from schema 12 and runs `verify-findings` on the result.
+  - `tools/build_findings_catalog_sql.js`: the catalog INSERT. Only the migration writes the catalog.
+  - Fixtures:
+    - `cv4_masked_20261222.tsv.gz`: systems S01–S38; codes, dims, counts and covered days only; serials as field +
+      ordinal;
+    - `cv4_design_replay_20261211.tsv`: the §12.2 list.
+- GE (`hhm_rpp_ge`):
+  - `migrations/012_philips_cv_findings.sql` (+ `.down.sql`): the 8 `pcv_*` catalog rows and the view
+    `api.philips_cv_findings_v`;
+  - `m012.test.js`;
+  - `m011.test.js`: its version list is now bounded at 011.
+
+**Deviations from the design.**
+- **Q79, modes.** Every run replays every system from its first covered day and writes only the differences. There is
+  no incremental mode and no `--replay` flag.
+  - Why: coverage can change without daily changing. A new export span over a quiet day changes the quiet-day resolve
+    with no daily row touched.
+  - Cost: a full pass is 0.4–0.8 s for 38 systems.
+- **Q83, migration number.** CV-4 takes 012; MRI-1 takes 013.
+- **Commands.** `findings` replaces `findings --rehearse --replay`. `findings --apply` replaces
+  `--apply --replay`.
+
+**Evidence** (`~/philips_cv_evidence/cv4/rehearse/`; prod reads read-only).
+- **Tests.** All pass:
+  - Philips: count 22, derive 14, findings 22, load 15, rules 18, stage 30;
+  - GE insight: every suite;
+  - GE migrations: m008–m012, sqlscan.
+  - Mutation run on the rules: 11 of 12 killed. The one survivor is equivalent: cells on uncovered days, which no rule
+    reads.
+- **Prod replay, read-only, same code.**
+  - As of 2026-12-11, the result is identical to the §12.2 list (91 rows).
+  - Full replay on 12-22: 99 findings, 28 open:
+    - error 13 / 5;
+    - warning 2 / 1;
+    - x-ray not possible 23 / 4;
+    - tube / generator 9 / 2;
+    - mains 17 / 3;
+    - IPPC disk 14 / 7;
+    - archive 21 / 6;
+    - tube changed 0.
+  - Independent SQL = JS: 99 = 99, 0 differences, 0 unsafe evidence strings, 4.4 s.
+- **Local PG14, `ir_cv4` (`rehearse4.sh`; real derived data, 3 systems, 0 findings).** Every check PASS:
+  - before 012, refused with "schema 11 < 12";
+  - `roundtrip`; up;
+  - rehearsal, apply, verify, and a second apply with 0 changes;
+  - job state watermark = derive's;
+  - refusals: pending days, an edited catalog;
+  - stage with the switch off (no step) and on;
+  - `stage --rehearse` PASS with findings;
+  - down with findings, then up identical;
+  - no sessions or locks left.
+- **Local PG14, `ir_cv4b` (`rehearse4b.sh`; the masked fixture, 38 systems).**
+  - Rehearsal PASS:
+    - pass 1: 99 inserted;
+    - pass 2: 0 changes;
+    - truncated pass (each system as of last day − 28): 78 findings, ~25 updated, −21 deleted;
+    - full pass after it: +21, ~25;
+    - from empty = the same;
+    - all 5 verify checks PASS.
+  - `--apply`; `verify-findings` PASS (99 = 99); a second apply: 0 changes.
+  - Seeded `ge_ct` / `ge_cv` / `ge_mri` rows, one of them on a Philips system id: untouched. The non-`pcv_` catalog:
+    untouched.
+  - Tampering repaired by the stage step:
+    - a lost row: +1;
+    - an edited row: ~1;
+    - two stray `pcv_` rows: −2;
+    - an open row set resolved: ~1;
+    - the result = the clean fingerprint; verify PASS.
+  - 012 down with 99 findings present, then up and apply: the same fingerprint.
+  - Known limit: `stage --rehearse` on this database FAILs by construction. Its full derive rebuild replaces the
+    loaded daily, because the fixture's facts are placeholders. The findings steps inside its runs saw the real
+    daily: 99, 0 changes. On `ir_cv4` it PASSes.
