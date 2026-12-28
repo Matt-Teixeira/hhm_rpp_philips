@@ -5,8 +5,8 @@ multisets after Codex round 1: logcurrent 127/127 hours equal). **MRI-1 built**:
 last change `ddf4360`), rehearsed (§8.5), yours to apply. **MRI-2 built**: logcurrent extract, Codex round-1 fixes
 (`0a47687`, §9.6), the magnet extract (`f374317`, §9.3) and the throttled backfill with the watermark hand-over
 (`420b8b2`, §9.4); prod dry runs equal the independent SQL. **MRI-3 built** (§10): daily, families, the pending
-days, read-only coverage / capabilities / inventory; local PG check clean. Next: Codex round 2
-(`REVIEW-MRI-ROUND2-HANDOFF.md`), then MRI-4 findings.
+days, read-only coverage / capabilities / inventory; local PG check clean. **Codex round 2 fixed** (§9.8: 4 P1,
+8 P2, 4 P3; §9.7 rollback). Next: Codex round 3 (`REVIEW-MRI-ROUND3-HANDOFF.md`), then MRI-4 findings.
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -367,7 +367,8 @@ Tests for each fail without the fix (`data_acquisition/__tests__/philips_mri_log
 - **Monitor pointer:** `awk` prints the lines after the first line that matches the cached timestamp. A timestamp that
   repeats earlier in the file would repeat lines; a truncated or rotated file returns nothing and the pointer jumps
   to the new last line (a gap). Monitor data feeds Magnet Health and the alert processor, not insights; left for its
-  owner.
+  owner. (Later fixed after Codex review: the last occurrence, a missing anchor reads the whole file (§9.6 P2.10),
+  and the line cached is the last line of the read that was stored (§9.8 P2.5).)
 - `mag.philips_mri_monitoring_data` holds one aggregate per capture (trigger from `_agg`), not readings.
 - 1980-dated monitor rows: 1 in all history (2025-07-24); 0 in current files.
 
@@ -507,6 +508,8 @@ As Philips CV's extract (CV §8.4, §10.4), changed where logcurrent is simpler 
 - One transaction per batch: captures, tallies, facts, watermark. A failure leaves nothing of the batch.
 - **Reconcile** (daily, as CV-4): the groups of the last 3 capture days are listed again by `capture_datetime`
   (indexed) and compared with `philips_mri_captures`; a group that became visible below the watermark is read.
+  The first continuous reconcile starts at the backfill's `fresh_from`; a manual `--from` repair is not a
+  checkpoint (§9.8 P2-1).
 - **Facts are never deleted by a normal run** (the source is append-only). A rule-version change rebuilds by
   capture month with `--rebuild`, reviewed, as CV's `rule_version` path.
 
@@ -517,7 +520,8 @@ As Philips CV's extract (CV §8.4, §10.4), changed where logcurrent is simpler 
   **Late commits (Codex MRI-1/2 P2-8):** the next copy of a record is not guaranteed (STT reads a byte delta, RMMU moves
   by file name), so a row committed below the watermark after a later id must still be read: each run re-reads the
   source rows captured since the last successful run minus one day (bounded, cheap: ≈ 1 M rows in all history),
-  content-hashed like the rest, so a replay adds only what is new.
+  content-hashed like the rest, so a replay adds only what is new. Once every 24 h the replay is complete (every row
+  up to the watermark), since a commit delay is not bounded by capture time (§9.8 P2-2).
 - **Built 2026-12-28** (`insight/philips_mri/magnet.js`, `verify_magnet.js`, `stt_keys.js`; `cli.js magnet` /
   `magnet --apply` / `magnet-verify`):
   - **RMMU:** dim = the event name from the fixed code map 01–11. The 12 / 13 / 14 value record is skipped (Magnet
@@ -550,11 +554,13 @@ As Philips CV's extract (CV §8.4, §10.4), changed where logcurrent is simpler 
   the dry run already use): the day's groups, skipped when their captures row matches the source (rows, max id), the
   rest in batches of 100,000 rows, each its own REPEATABLE READ transaction, a pause between batches (default 2 s,
   outside any transaction), under the extract's advisory lock. Progress is its own `job_state` row
-  `philips_mri_backfill` (`stats.done_through` = last finished capture day); a stopped or failed run resumes at the
-  next unfinished day (the failed day is redone; its stored groups are skipped). The regular watermark is not
+  `philips_mri_backfill`: one contiguous interval `covered_from` .. `done_through` (§9.8 P1-3); a stopped or failed
+  run resumes at the next unfinished day with the same `--from` (the failed day is redone; its stored groups are
+  skipped), and any other `--from` is refused. The regular watermark is not
   touched, and `--apply` without a watermark keeps refusing (P2-9) until the hand-over:
   `start-watermark --to D` sets it just below the first source id captured at or after `D`, refused while the
-  extract already has one or while the backfill is not done through the day before `D`. Groups captured before `D`
+  extract already has one, while the backfill does not run contiguously from 2026-07-01 to the day before `D`, or
+  when the watermark would be 0. Groups captured before `D`
   with higher ids are listed again by the regular path and skipped as unchanged; a late chunk below the watermark is
   the reconcile's (§9.2).
   - Order: `backfill --from 2026-07-01 --to <today> --apply --days 1` (measures one day), then without `--days`
@@ -646,6 +652,111 @@ site, serial or address. Rule fixtures are synthetic.
 Synthetic edge rows on a local PG14 (`review1/pg/`): 21 cells and 7 severity cells, 0 differences; Codex's probes
 behave as specified.
 
+### 9.7 Rollback and reset (Codex round 2 P2-3)
+
+Every `philips_mri_*` row in `insight.job_state` is a checkpoint for rows in 013's tables: the extract and magnet
+watermarks, the backfill's progress, the reconcile checkpoint, derive's pending days. Rolling 013 back empties the
+tables, so the rows must go too. `013.down` now ends them in one statement
+(`DELETE FROM insight.job_state WHERE job_name LIKE 'philips\_mri\_%'`), and no other job row is touched. Every
+writer's preflight (`load.js` `stale_checkpoints`) refuses to run on a checkpoint whose rows are missing:
+
+- the extract watermark, the backfill (once it has read capture groups), or a reconcile checkpoint, with no captures;
+- an RMMU or STT magnet watermark with no facts from that source.
+
+The refusal names each stale row. To reset: delete every `philips_mri_*` job_state row, then start again at the
+backfill (§9.4). There is no partial reset; derive rebuilds in full after a backfill anyway.
+
+### 9.8 Codex review round 2 (`REVIEW-MRI-ROUND2-CODEX.md`, 4 P1 / 8 P2 / 4 P3): what changed, 2026-12-28
+
+**Parsers (deploy is yours):**
+- **P1.1 STT / logcurrent offset:** `updateRedisFileSize()` stores only the offset after the last complete line read.
+  When no complete line was read, it does nothing and the cached offset stays. It used to fall back to a fresh
+  `stat`, which acknowledged an unfinished record, so the next capture started inside it.
+- **P2.4 line ends:** the range reader finds LF and bare CR independently, which keeps byte offsets exact:
+  - A CR that is the last byte of a stream chunk waits for the next chunk, which may hold the CRLF's LF.
+  - A CR that is the last byte of the range ends its line; a later LF then reads as an empty line, which every
+    parser skips.
+  - A logcurrent delta with complete lines but no row to store (blank or unmatched lines only) is acknowledged with
+    no insert. It used to call `helpers.insert([])`, which throws, and failed again on every capture.
+- **P1.2 RMMU:**
+  - The system's time zone must be a valid IANA zone before any file is read. An unknown zone used to make every
+    valid record undated, so each file was rejected as bad input and passed.
+  - A file is read only once it has gone 10 minutes unchanged, and only if its size and mtime are the same after the
+    read. Otherwise it, and every later name, waits for the next capture.
+  - A settled empty file is a counted reject (W note, reason `empty`).
+- **P1.4 run logs:**
+  - The CV record head's category goes through the reviewed vocabulary, else `other`.
+  - The STT `header_2` in a note is a reviewed key, else `other`.
+  - `util/safe_error.js` keeps a stack frame only as `file:line:col`, with no function name, and only for a file that
+    exists in the repository or a `node:` module. A message with a newline and `    at …` can no longer pass text
+    off as a frame.
+  - Monitor notes carry a flag and line lengths, never the cached, anchor or tail line.
+- **P2.5 monitor pointer:** after a stored read, the line cached is the last line of that same read, never a later
+  `tail -1`. An empty delta leaves the cache alone.
+
+**Extract (`insight/philips_mri/`):**
+- **P1-3 backfill coverage:** progress is one contiguous interval, `covered_from` .. `done_through`.
+  - A later run must give the same `--from`; any other is refused, so no run can jump over days.
+  - `start-watermark` requires `covered_from` ≤ 2026-07-01 and `done_through` ≥ the day before `--to`.
+- **P3-2:** `start-watermark` refuses a watermark of 0, which the regular extract reads as "unset".
+- **P2-1 first reconcile:**
+  - The backfill records `fresh_from`: the first day it scanned less than 2 days after the day ended. Only such a
+    day can have had a capture transaction still open when it was scanned.
+  - Until the first continuous reconcile, the reconcile starts at the earlier of 3 days ago and `fresh_from`,
+    however long the hand-over was delayed.
+  - `reconcile --apply` is refused before the start watermark.
+  - `reconcile --from --apply` (a manual repair) writes its own row, `philips_mri_reconcile_manual`, and never moves
+    the continuous checkpoint.
+- **P2-2 magnet:**
+  - Once every 24 h the replay is complete: every source row up to the watermark, in id batches.
+    `stats.full_replay_at` records it, and a first run counts as one.
+  - A known content seen under a lower source id moves `first_source_id` and `first_capture_datetime` together.
+    That move is provenance only, so it queues no derive day (`RETURNING (xmax = 0)` tells an insert from an update).
+- **P2-3:** §9.7.
+- **P2-6 severity verification is per source row.** The SQL names every in-range E / W / F row that must hold a
+  severity fact: its first rule must not be `continuation`, `dicom_dump`, `ignore`, `vx_console` or `mpex_dump`. It
+  also gives the row's type, closed subsystem and device day. The extract's severity facts must be exactly those
+  rows, one fact each. The extract's own skip counts are no longer read.
+  - The dry run compares in memory.
+  - `verify` compares in the database (`SEV_STORED_SQL`), and only ids, capture times and fixed words come back.
+  - Still unverified, and reported: the family split within a subsystem.
+- **P2-7 safe reports** (`vocab.js`): every key, sample row and label that a check prints goes through the reviewed
+  vocabularies, and anything outside them prints as `<unreviewed>`. This covers verify cells and severity rows,
+  magnet-verify keys, derive-verify samples and the leak check (now counts per metric).
+  - A family label passes only if its dim is reviewed.
+  - `build_families` refuses a severity dim outside the allow-lists, so derive stops instead of turning it into a
+    label.
+- **P2-8 coverage:** `logged` (counted lines that day), `silent` (inside a capture span, no counted line: an
+  inference), `unknown` (no span). There is no "device off" state; file-replacement detection is still deferred.
+- **P3-1:** magnet-verify compares per system × device day × dim × value.
+- **P3-3:** CLI dates are checked as calendar dates (2026-02-30 is refused, not rolled over); hours, minutes and
+  zone offsets are range-checked.
+- **P3-4:** derive-verify pins its own gauge list. A local PG example with loads of 100 and 0 at the same device
+  time gives p95 95, and value_last is the higher source id's 0.
+
+**Checks:**
+- **Tests:** 32 Philips test files and the 013 migration tests pass. 42 of 42 mutations are caught
+  (`~/philips_mri_evidence/mri2/review2/mutate.js`).
+- **Local PG14** (`review2/pg/round2_apply.js`, 013's real DDL, a non-superuser writer):
+  - **Backfill:** a contiguous backfill from 07-01 refused a jump, and `fresh_from` was 12-25.
+  - **Late commit:** a late group of 12-25 with ids below the watermark was missed by the regular extract, and the
+    first continuous reconcile (basis `backfill_fresh_from`) repaired it. A manual `--from` wrote only its own row.
+  - **Verify:** 85 cells and 41 severity rows, with 0 differences both stored and in the dry run.
+  - **Injected faults:** a fact removed with its skip count raised (`missing`), and a fact moved to another source row
+    (`missing` + `unexpected`). Both were reported.
+  - **Magnet:** provenance moved to the lower id with no pending change. A late row with an old capture time was
+    missed by the window and taken by the full replay. Magnet-verify per day: 0 differences.
+  - **Derive:** derive-verify clean (daily 119/0).
+  - **Rollback:** 013.down kept the two unrelated job rows, there was no stale checkpoint after re-applying, and old
+    rows put back made preflight refuse.
+- **Prod, read-only:** `~/philips_mri_evidence/mri2/review2/out/`:
+  - logcurrent dry run, capture days 2026-12-25 to 12-27: 1,499 groups. Cells 1,819 / 0 differences. **Severity per
+    source row: 54,021 rows, 0 differences.** The JS rules and the SQL rule order agree on every E / W / F row.
+    467 s in all.
+  - The 6 h window on 12-28 gives 2,228 rows, 0 differences.
+  - Magnet, full history, per device day: RMMU 573,415 rows → 3,146 facts (86 cells, 0 differences); STT 488,777
+    rows → 247,369 facts (222,659 cells, 0 differences).
+
 ---
 
 ## 10. MRI-3 derive (`insight/philips_mri/derive.js`), built 2026-12-28
@@ -684,8 +795,9 @@ every system is "full", the same result by another path.
   row per dim (`<subsystem>|<family>` or `<subsystem>|other`), n, systems, first / last seen. Label = the reviewed
   wording (`labels_reviewed.js`, empty in v1) or the bare family, never text from a row (Q5).
 - **`derived_sql.js`** (read-only, MRI-6 makes them api views): **coverage** per system-day from the capture groups'
-  spans (logcurrent is one byte stream read in contiguous deltas, §7.1, so the time between spans is the device
-  not logging, not lost data: a day is `logged` or `no_data`, with captures, first / last dated row and lines);
+  spans and the day's counted lines: `logged` (lines that day), `silent` (inside a span, no counted line: inferred
+  from contiguous byte offsets, which a replaced file can break), `unknown` (no span: off or not collected, the
+  pipeline cannot tell); never "device off" (§9.8 P2-8);
   **capabilities** per system × metric from daily; **inventory** per system: capture groups and first / last
   capture, logged days, RMMU events and self-tests with their first / last device time. No serials or models (the
   MRI sources the extract reads carry none).
