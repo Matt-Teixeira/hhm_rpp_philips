@@ -4,6 +4,11 @@
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
 collector folders. Evidence is in `~/philips_mri_evidence/` (README is the index).
 
+**Next (2026-12-28):** **MRI-0 is DONE: Q1–Q25 AGREED 2026-12-28.** You accepted the recommendation in each (Q1–Q10 here in §3,
+Q11–Q25 in `PLAN-PHILIPS-MRI-INSIGHTS-CODES.md` §11). One correction since 12-11: Philips CV's findings took migration 012,
+so the MRI schema is **013** (Q8). Next: **MRI-1b**, ingest integrity (§4): sampled files = DB on every reporting system,
+the dedupe rule proven on RMMU / STT, the Q10 NUL fix; the 12-11 numbers refreshed.
+
 **Update (2026-12-11, read-only drafts):** **MRI-2a** code mapping drafted in `PLAN-PHILIPS-MRI-INSIGHTS-CODES.md`, Q11–Q25 open; it settles the material for Q4: `code_1`/`code_2` are process/thread ids, not codes; the recommended key is (subsystem, family) (codes plan §0, Q11). **MRI-1b** silent systems diagnosed in `REPORT-PHILIPS-MRI-SILENT-SYSTEMS.md` (for the collection owner): of the 31, 25 are switched off (`process_log`/`process_mag` false) or never set up but still in the parser config, 6 are live faults (2 scanners unreachable, 3 MMB copies frozen, 1 MMB unreachable); SME18368's 22 min is a missed DST change on the scanner. Evidence `mri2a/`, `mri1b/`.
 
 **In one paragraph:**
@@ -24,7 +29,7 @@ collector folders. Evidence is in `~/philips_mri_evidence/` (README is the index
 
 Recommendation: the same method as CV. Make ingest integrity decisions first, with dedupe in the extract rather than
 parser rewrites. Draft a read-only code inventory (the codes look per-system, §1.5). Then the usual chain: schema
-(012), extract, derive, findings, stage, viewer.
+(013), extract, derive, findings, stage, viewer.
 
 ---
 
@@ -197,7 +202,7 @@ None of this is a parser fault. It is collection, as for GE MRI (§1.1 there) an
    - RMMU field on/off, ramps, pressure-high episodes.
 
    Monitor series are not insight metrics: they stay with Magnet Health.
-3. **Schema (MRI-1): migration `012` in `hhm_rpp_ge`.** `insight.philips_mri_*` facts (monthly partitions on the
+3. **Schema (MRI-1): migration `013` in `hhm_rpp_ge`** (012 went to Philips CV findings). `insight.philips_mri_*` facts (monthly partitions on the
    device wall clock), daily, codes, days; catalog rows `pmr.*`; `insight_writer` grants; C1-style gate if needed.
 4. **Extract (MRI-2): `insight/philips_mri/` in this repo,** incremental by id, time-bounded batches.
    - The I and S lines (97%) are **aggregated in the extract** to per-day counts by template, and are not stored as
@@ -211,7 +216,7 @@ None of this is a parser fault. It is collection, as for GE MRI (§1.1 there) an
 
 ---
 
-## 3. Questions (recommendation first)
+## 3. Questions — AGREED 2026-12-28 (the recommendation in each)
 
 - **Q1. What v1 covers.** **Recommended:** the system log (E/W/F by subsystem, scan and recon activity, gradient
   thermal load) plus the RMMU magnet events. Monitor series stay with Magnet Health.
@@ -234,7 +239,7 @@ None of this is a parser fault. It is collection, as for GE MRI (§1.1 there) an
   - Not chosen: a fact per line, about 280 M facts a month.
 - **Q7. Clock.** **Recommended:** days and times are the device wall clock (raw `host_date` / `host_time`), as CV Q45.
   Flag SME18368 (§5); drop the 1980 rows.
-- **Q8. Where the code lives.** **Recommended:** as CV. Schema `012` in `hhm_rpp_ge`, runtime in
+- **Q8. Where the code lives.** **Recommended:** as CV. Schema `013` (was `012`; CV-4 took it) in `hhm_rpp_ge`, runtime in
   `insight/philips_mri/`, viewer in `sme_reports/philips_mri/`.
 - **Q9. History.** **Recommended:** start at 2026-07-01, the first attached logcurrent month. Don't re-attach older
   months.
@@ -246,10 +251,10 @@ None of this is a parser fault. It is collection, as for GE MRI (§1.1 there) an
 
 | Phase | What | Exit |
 |---|---|---|
-| **MRI-0 Decide** | this plan | Q1–Q10 answered |
+| **MRI-0 Decide** | this plan | Q1–Q25 answered: **DONE 2026-12-28** |
 | **MRI-1b Ingest integrity** | sampled file = DB on every reporting system (logcurrent, `rmmu_*`, STT, monitor); dedupe rule proven on the duplicated tables; Q10 fix; collection list | independent counts equal; review closed |
 | **MRI-2a Mapping** (read-only) | code / template inventory across the 12 systems; v1 metrics; the code-key decision | mapping agreed |
-| **MRI-1 Schema** | `012` (`hhm_rpp_ge`) | tests, rehearsal, review; you apply |
+| **MRI-1 Schema** | `013` (`hhm_rpp_ge`) | tests, rehearsal, review; you apply |
 | **MRI-2 Extract** | `insight/philips_mri/` | dry run = independent SQL per system × metric; review closed |
 | **MRI-3 Derive** | daily, coverage, capabilities, inventory | verifiers equal independent SQL |
 | **MRI-4 Findings** | replayed rules | replay drift 0; review |

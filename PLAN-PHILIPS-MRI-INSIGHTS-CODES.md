@@ -1,6 +1,6 @@
 # Philips MRI: codes, templates and proposed mapping (MRI-2a, draft 2026-12-11)
 
-Companion to `PLAN-PHILIPS-MRI-INSIGHTS.md` §2 item 2 and §4 (MRI-2a). **Draft for your review: nothing is agreed or built.** Questions Q11–Q25 (§11) continue the plan's Q1–Q10. Generated read-only:
+Companion to `PLAN-PHILIPS-MRI-INSIGHTS.md` §2 item 2 and §4 (MRI-2a). **AGREED 2026-12-28 (Q11–Q25, the recommendation in each); the mapping MRI builds on. Nothing built yet.** Questions Q11–Q25 (§11) continue the plan's Q1–Q10. Generated read-only:
 - **DB:** `log.philips_mri_logcurrent`, **6 sample days** of captures, one Wednesday per attached month (2026-07-15, 2026-08-12, 2026-09-16, 2026-10-14, 2026-11-11, 2026-12-09), each read as two 12-hour queries inside its own monthly partition. **67,710,016 rows** from **18 systems at 17 sites** (models: INGENIA 1.5T 7, PANORAMA 1T HFO 3, INTERA 1.5T 3, ACHIEVA 1.5T 3, INGENIA 3.0T 2). Systems per day: 07-15 16, 08-12 16, 09-16 16, 10-14 16, 11-11 16, 12-09 13. Rows by type: I 51,037,473 (75.4%), S 15,265,475 (22.5%), W 748,488 (1.1%), E 630,619 (0.9%), F 27,961 (0.0%).
 - **Why samples:** the table holds about 1.53 G rows (280 M a month); every query here is bounded by a partition and 12 hours of captures (≤ 5 min each). The sample is a cross-section, not a total: counts are per 6 days, and a code that is rare or new can be missing. MRI-2 reads everything.
 - **No dedupe needed:** logcurrent is ingested exactly (plan §1.3). RMMU / STT are content-deduped here (plan Q2).
@@ -675,7 +675,7 @@ Empty on 76.5% of rows. 61 values; it repeats the subsystem's own area (`CDAS` o
 | Alert-processor log models on logcurrent (`alert.models`) | 4 phrases: `GRADDUMP`, `AESCSTATE: Insufficient Helium overpressure`, `AXHECON: Insufficient overpressure too LOW`, `Cryocompressor General fault still seen` (high; 35 systems enabled). In the sample only the cryocompressor phrase occurs (17 E rows, 2 systems, counted by `ewf`); insights do not alert on them (the alert processor does) | `out/20_alert_models.tsv` |
 | Every rule matches rows | see §4 (rules with 0 rows: none) | `out/11_classified.tsv` |
 
-## 11. Questions for MRI-2a (Q11–Q25) — open, recommendation first
+## 11. Questions for MRI-2a (Q11–Q25) — AGREED 2026-12-28 (the recommendation in each)
 
 Numbered after the plan's Q1–Q10 (§3 there). Counts are rows in the 6 sample days unless stated.
 
