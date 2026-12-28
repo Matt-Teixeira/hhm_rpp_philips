@@ -209,8 +209,10 @@ class PHILIPS_MRI_LOGCURRENT extends System {
       ) {
         // Reads entire file if redis reference is null or 0. Delt will be negative if new file on system.
         await this.readEntireFile(note);
-      }
-      if (this.prev_file_size > 0) {
+      } else if (this.prev_file_size > 0) {
+        // Only a grown file reads its delta. After a rotation (delta < 0) the delta read used to run too and replace
+        // the whole new file with its last |delta| bytes, losing the new file's start whenever it was larger than
+        // half the old one (PLAN-PHILIPS-MRI-INSIGHTS.md §7).
         await this.readFileDelta(note);
       }
     } catch (error) {
