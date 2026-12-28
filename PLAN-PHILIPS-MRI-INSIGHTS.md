@@ -276,3 +276,108 @@ or change that ingest (as PCT-1b, §9 there).
 ## 6. Evidence (`~/philips_mri_evidence/`, read-only, 2026-12-11)
 
 `sql/NN_*.sql` → `out/NN_*`; `scripts/file_vs_db.js`. The index is in `README.md`.
+
+---
+
+## 7. MRI-1b ingest integrity (2026-12-28)
+
+*(Filled in from `~/philips_mri_evidence/mri1b/integrity/` when the sweep finishes.)*
+
+---
+
+## 8. MRI-1 schema design: migration `013` (`hhm_rpp_ge`), drafted 2026-12-28
+
+Applies Q1–Q25 as agreed; anything below that goes beyond a Q is marked **(design)** for the review.
+Evidence: `~/philips_mri_evidence/mri1/` (`out/01` columns, `out/02` indexes, `out/03` capture shape).
+
+### 8.1 What the source looks like to an extract
+
+- **`log.philips_mri_logcurrent`**: primary key `(id, capture_datetime)`, monthly partitions on `capture_datetime`,
+  indexes on `(system_id, capture_datetime)` and `(system_id, host_datetime)`. `host_time` keeps centiseconds
+  (99% of rows have a fraction), so the device wall clock is `host_date + host_time` to 0.01 s.
+- **A capture is a block of ids, written in chunks.** In 75 minutes (36 captures, `out/03`), 34 captures were one
+  dense id run; 2 interleaved with a concurrent job (16 rows over an id span of 110). Captures of the five
+  `PHILIPS_MRI_LOG_n` jobs commit in any order, so a capture's ids can be below a capture already read.
+  This is the Philips CV situation, and the same answer applies: read **by capture group** above an id watermark,
+  record `(rows_read, max_id)` per group, and re-read a group whose totals changed; a daily reconcile lists the
+  recent groups again by `capture_datetime` (indexed) and catches a group that became visible late.
+- **Volume** (codes plan §1, 6 sample days, 16–18 systems): about 7.5 M fact-emitting rows a month, of which
+  `pmr.image` is 38% and the two gradient series 24%.
+- **RMMU / STT** re-read whole files every capture (§1.4), so the extract needs no group bookkeeping: it reads the
+  rows above an id watermark and inserts each distinct content once (`ON CONFLICT DO NOTHING`). A row that
+  becomes visible below the watermark is not lost: the next capture carries the same content again.
+
+### 8.2 Objects (all new, all `insight.philips_mri_*`; nothing else changes)
+
+| Object | Key | What it holds |
+|---|---|---|
+| `philips_mri_facts` (partitioned, monthly on `host_local`, 2026-07 … 2028-12, no default) | `(source_id, source_capture_datetime, metric_key, dim, host_local)` unique; PK `(id, host_local)` | one row per logcurrent line × named metric: `pmr.error/warning/fatal` (dim `<subsystem>\|<family>`), `pmr.scan`, `pmr.scan_aborted`, `pmr.gradient_temp`, `pmr.gradient_load`, `pmr.spectrometer`, `pmr.hw`, `pmr.coil`, `pmr.physio`, `pmr.connectivity`. `value_num` for the gradient series. The source row's own key is the identity: logcurrent is ingested exactly (§1.3), so no hash, no occurrence count |
+| `philips_mri_tallies` | `(system_id, capture_datetime, local_day, metric_key, dim)` | per capture group × device day: `n`, `value_sum/min/max`. Holds the **I / S totals** (`pmr.trace`, dim `<I\|S>\|<subsystem>`, Q20) and **`pmr.image`** **(design)**: images are a count with no value, 38% of the fact volume, and nothing reads one image's time. Re-reading a group replaces its tally rows |
+| `philips_mri_captures` | `(system_id, capture_datetime)` | per capture group read: `rows_read`, `min_id`, `max_id`, `lo` / `hi` (device wall clock of the dated rows read), `skipped` jsonb (counts by reason: no time, before 2026-07-01, outside partitions, row type not `D`, continuation, dump, ignore list, console), `rule_version`. **Coverage = the union of `[lo, hi]`** (a capture is a contiguous byte delta of one file, so its span is contiguous; the daily rotation starts a new span at device midnight) |
+| `philips_mri_magnet_facts` (not partitioned) | `(system_id, source, event_hash)` | content-deduped RMMU events (`pmr.magnet_event`, dim = event name `RT_ON` … `ERDU`, codes 01–11; the 12/13/14 value triple is skipped, Q22) and STT self-tests (`pmr.magnet_selftest`, dim = test key, `value_num` 1 = Error, 0 = Passed, Q23). `host_local`, `first_source_id`, `first_capture_datetime`. History is kept back to 2013 (STT) / 2020 (RMMU) as Q22 asks, which is why this table is separate and unpartitioned (≈ 250 k rows). `event_hash` = sha256 of the content fields MRI-1b (§7) proves lossless; never shown |
+| `philips_mri_daily` | `(system_id, local_day, metric_key, dim)` | as Philips CV daily, plus **`value_p95`** for the gradient series (Q17). Built from facts, tallies and magnet facts in MRI-3 |
+| `philips_mri_families` | `dim_key` | the dims seen: `<subsystem>\|<family>` (and `<subsystem>\|other`), label, `reviewed`, `n`, `systems`, first / last seen. Labels fail closed as CV Q35: the allow-list's reviewed wording or the bare family; never text from a row |
+| 16 `pmr.*` rows in `insight.metric_catalog` (the codes plan's 15 plus `pmr.trace`) | | written by the migration, as CV Q26 (one writer, reviewed version changes); §8.3 |
+| grants | | `insight_writer`: DML on the six tables, sequence usage. **You run separately:** `GRANT SELECT ON log.philips_mri_logcurrent, mag.philips_mri_rmmu_magnet, log.stt_magnet TO insight_writer` |
+
+**Not in 013:** the `api.philips_mri_*` views and runner scope (MRI-6), `finding_catalog` rows (MRI-4, migration
+014), any change to a `log.*` / `mag.*` table, index or grant, any partition outside `insight.philips_mri_facts`.
+
+**No text column anywhere** (Q5, Q21): no message, template, group or code column. `code_1` / `code_2` are not
+stored (Q11). **(design)** Q13's burst count ("distinct process × device second") is computed in derive as
+distinct `(system, subsystem, device second)` from the facts: a subsystem runs one process at a time (323 of 359
+pairs had one id in 6 h, codes plan §0), so Q11's "never read the ids" holds and no id column is needed. **(design)** Subsystems
+in dims go through an allow-list too (codes plan §5), else `other`, as Q19 does for families.
+
+### 8.3 The 16 `pmr.*` catalog rows
+
+Categories within 001's fixed list (as CV Q39). All `customer_visible = false`, `rule_version = 1`.
+
+| Key | Category | Kind | Unit | Model-specific |
+|---|---|---|---|---|
+| `pmr.error`, `pmr.warning`, `pmr.fatal` | reliability | event | | |
+| `pmr.spectrometer`, `pmr.hw`, `pmr.coil`, `pmr.physio`, `pmr.connectivity` | reliability | event | | |
+| `pmr.magnet_event`, `pmr.magnet_selftest` | reliability | event | | |
+| `pmr.scan`, `pmr.scan_aborted`, `pmr.image` | utilization | event | | |
+| `pmr.trace` | utilization | event | | |
+| `pmr.gradient_load` | utilization | gauge | % | yes |
+| `pmr.gradient_temp` | environment | gauge | °C | yes |
+
+`pmr.` cannot collide with GE MRI's `mri.%` or Philips CV's `pcv.%` checks; MRI-1 confirms every GE and Philips
+verifier selects its own rows positively before the rows exist (as C1-Philips did for 010).
+
+### 8.4 Tests and rehearsal (as 010)
+
+- **Tests, no DB** (`migrations/test/m013.test.js`): 013 creates exactly its objects; the only rows it writes are
+  the 16 typed `pmr.*` rows; no `log.*`, `mag.*`, `public.*`, `alert.*` or other pipelines' names; partitions
+  2026-07 … 2028-12 with no gaps; keys and CHECKs; no text column; grants; `013.down` drops exactly what 013 created
+  and deletes exactly those rows; 001–012 checksums = prod's `insight.schema_migrations`.
+- **Rehearsal** (PG14 throwaway, the real runner, stubs from prod's column metadata): 001–012 up; `roundtrip`;
+  in-scope diff `+N -0 ~0`; behaviour as `insight_writer` (a `pcv.` / `mri.` key refused; a fact outside the
+  partitions refused; two metrics on one source row kept; a duplicate magnet content refused); `down --to 12`
+  leaves 0 `pmr.*` rows.
+- **Then** Codex review, and you apply with the runner.
+
+### 8.5 Built 2026-12-28 (`hhm_rpp_ge` `67b2986`, dev)
+
+- `migrations/013_philips_mri_schema.sql` / `.down.sql`: 43 objects (six tables, 30 monthly facts partitions
+  2026-07 … 2028-12, the sequence, 6 indexes), the 16 `pmr.*` catalog rows, the grants.
+- `migrations/test/m013.test.js` (7 tests): exact objects; the 16 rows typed from the codes plan; partitions
+  contiguous; keys, per-table metric lists and value rules; **the only text columns are `system_id`, `metric_key`,
+  `dim`, `dim_key`, `label`, `source`**; grants; down; 001–012 checksums = prod's `insight.schema_migrations`
+  (read 2026-12-28). `m012.test.js`'s version list now stops at 012 (as m011 did for 011).
+- `insight/ct_scope.js`: `pmr` added to `OTHER_PREFIXES` (documentation; `ct_scope.test.js` asserts it is
+  disjoint from CT's families). No selection changes: CT's catalog checks already select CT's families
+  positively, GE CV / MRI and Philips CV select their own prefixes (`cv.`, `mri.`, `pcv.`).
+- All GE suites pass (insight 8, cv 4, mri 4, migrations 7, test 7 files).
+- **Rehearsal** (PG14 throwaway, the real runner, `~/philips_mri_evidence/mri1/m013/rehearse.{sh,log}`): 001–012
+  applied; `roundtrip` +170 then down restored all 670 catalog objects; `up` dry run and `--apply` **+170 -0 ~0**,
+  protected objects unchanged, no lock on a protected relation; the 4 other catalog rows' fingerprint unchanged;
+  **35 of 35 behaviour checks** as `insight_writer` (two metrics on one source row kept, the same one refused;
+  a gradient fact without a value and a scan with one refused; 2026-06-30 23:59:59.99 and 2029-01-01 refused;
+  `pmr.image` refused in facts, `pmr.error` in tallies; a tally without its capture refused; a duplicate magnet
+  content refused; an STT value of 2 and an STT row with an RMMU metric refused; a 31-byte hash refused;
+  a daily `first_at` without `last_at` refused; `pcv.` / `mri.` keys refused; DDL, TRUNCATE, DROP refused);
+  `down --to 12` left 0 `pmr.*` rows, 0 relations, the catalog as before.
+- **Your steps, after the review:** apply with the runner, then the grant in §8.2. Nothing reads these tables
+  until MRI-2.
