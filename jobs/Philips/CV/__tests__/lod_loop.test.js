@@ -56,6 +56,15 @@ test("review P1 (lod): a split typed value and an unmatched record reach neither
   assert.deepStrictEqual(state.sizes, ["SME00001"]); // acknowledged
 });
 
+test("MRI-1b §7 (lod): a stored memo or description reaches the rows, never a run-log note", async () => {
+  await run_on([record("07:00:02", `Command: Note ${SECRET} `, `memo ${SECRET}`), record("07:00:01")]);
+  assert.strictEqual(state.inserts.length, 1);
+  assert.ok(state.inserts[0].includes(SECRET), "the row keeps its memo");
+  const ok = state.logs.find((l) => l.msg === "Successful Insert");
+  assert.ok(ok && /"first_row":\{"host_date":"2026-11-25"/.test(ok.json), ok && ok.json);
+  assert.ok(state.logs.every((l) => !l.json.includes(SECRET)), "a run-log note holds the memo");
+});
+
 test("review P2 (lod): every record rejected: no insert, the size is not acknowledged", async () => {
   await run_on(["NOT A RECORD"]);
   assert.strictEqual(state.inserts.length, 0);

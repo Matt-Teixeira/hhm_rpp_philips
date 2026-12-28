@@ -22,6 +22,9 @@ const {
 } = require("../../../redis/redisHelpers");
 const generateDateTime = require("../../../processing/date_processing/generateDateTimes");
 const { gzip_n_save } = require("../../../util");
+const ref = require("../../../util/row_ref");
+// Run-log notes name a row, never carry its memo or description (util/row_ref.js).
+const row_ref = (r) => ref(r, ["host_date", "host_time", "category", "error_type", "technical_event_id", "subsystem_number"]);
 const { dt_now } = require("../../../util/dates");
 // CV-1b (plan §7.2): read as Latin-1, separator restored, PHI masked before matching
 const { read_lines, parse_line, safe_head } = require("./decode");
@@ -206,7 +209,7 @@ async function phil_cv_lod_eventlog(
           let note = {
             job_id,
             sme: sme,
-            match_group: groups,
+            match_group: row_ref(groups),
             message: "datetime object null"
           };
           await addLogEvent(
@@ -272,8 +275,8 @@ async function phil_cv_lod_eventlog(
     // ** End Persist
 
     note.number_of_rows = mappedData.length;
-    note.first_row = mappedData[0];
-    note.last_row = mappedData[mappedData.length - 1];
+    note.first_row = row_ref(mappedData[0]);
+    note.last_row = row_ref(mappedData[mappedData.length - 1]);
     note.message = "Successful Insert";
 
     await addLogEvent(I, run_log, "phil_cv_lod_eventlog", det, note, null);

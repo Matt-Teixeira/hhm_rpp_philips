@@ -15,6 +15,9 @@ const generateDateTime = require("../../../processing/date_processing/generateDa
 const extract = require("../../../processing/date_processing/phil_cv/extract_memo_data");
 const { dt_now } = require("../../../util/dates");
 const { build_upsert_str } = require("../../../util");
+const ref = require("../../../util/row_ref");
+// Run-log notes name a row, never carry its memo or description (util/row_ref.js).
+const row_ref = (r) => ref(r, ["host_date", "host_time", "category", "error_type", "technical_event_id", "subsystem_number"]);
 const { gzip_n_save } = require("../../../util");
 const { read_lines, parse_line, safe_head } = require("./decode");
 const { folders_to_parse, folder_action, WAIT_HOURS } = require("./folders");
@@ -151,7 +154,7 @@ async function phil_cv_eventlog(job_id, sysConfigData, file_config, run_log) {
               job_id,
               id: sme,
               dir: file,
-              match_group: groups,
+              match_group: row_ref(groups),
               message: "datetime object null"
             };
             await addLogEvent(W, run_log, "phil_cv_eventlog", det, note, null);
@@ -207,8 +210,8 @@ async function phil_cv_eventlog(job_id, sysConfigData, file_config, run_log) {
       // ** End Persist
 
       note.number_of_rows = mappedData.length;
-      note.first_row = mappedData[0];
-      note.last_row = mappedData[mappedData.length - 1];
+      note.first_row = row_ref(mappedData[0]);
+      note.last_row = row_ref(mappedData[mappedData.length - 1]);
       note.message = "Successful Insert";
 
       await addLogEvent(I, run_log, "phil_cv_eventlog", det, note, null);

@@ -11,6 +11,12 @@ const {
   pg_column_sets: pg_cs
 } = require("../../../utils/db/sql/pg-helpers_hhm");
 
+const ref = require("../../../util/row_ref");
+
+// Run-log notes name a row, never carry its text (util/row_ref.js).
+const REF_KEYS = ["host_date", "host_time", "row_type", "event_type", "subsystem"];
+const row_ref = (r) => ref(r, REF_KEYS);
+
 async function phil_mri_logcurrent(file_config, System, capture_datetime) {
   const parsers = file_config.parsers;
   const data = [];
@@ -76,7 +82,7 @@ async function phil_mri_logcurrent(file_config, System, capture_datetime) {
             job_id: System.job_id,
             sme: System.sme,
             file: file_config,
-            line,
+            line_length: line.length,
             line_number,
             message: "NO MATCH FOUND"
           };
@@ -119,8 +125,8 @@ async function phil_mri_logcurrent(file_config, System, capture_datetime) {
             job_id: System.job_id,
             sme: System.sme,
             file: file_config,
-            line,
-            match_group: matches.groups,
+            line_number: line_number - 1,
+            match_group: row_ref(matches.groups),
             message: "datetime object null"
           };
           await System.addLogEvent(
@@ -174,8 +180,8 @@ async function phil_mri_logcurrent(file_config, System, capture_datetime) {
     // ** End Persist
 
     note.number_of_rows = mappedData.length;
-    note.first_row = mappedData[0];
-    note.last_row = mappedData[mappedData.length - 1];
+    note.first_row = row_ref(mappedData[0]);
+    note.last_row = row_ref(mappedData[mappedData.length - 1]);
     note.message = "Successful Insert";
 
     await System.addLogEvent(
@@ -213,3 +219,4 @@ async function phil_mri_logcurrent(file_config, System, capture_datetime) {
 }
 
 module.exports = phil_mri_logcurrent;
+module.exports.row_ref = row_ref;

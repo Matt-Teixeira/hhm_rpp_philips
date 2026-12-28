@@ -145,6 +145,18 @@ test("review P1: a typed value split over lines, and an unmatched record, reach 
   fs.rmSync(root, { recursive: true });
 });
 
+test("MRI-1b §7: a stored memo or description reaches the rows, never a run-log note (first_row / last_row)", async () => {
+  const root = system({ daily_2026_11_20: { lines: [record("07:00:02", `Command: Note ${SECRET} `, `memo ${SECRET}`), record("07:00:01")] } });
+  reset("daily_2026_11_19");
+  await run(root);
+  assert.strictEqual(state.inserts.length, 1);
+  assert.ok(state.inserts[0].includes(SECRET), "the row keeps its memo");
+  const ok = state.logs.find((l) => l.msg === "Successful Insert");
+  assert.ok(ok && /"first_row":\{"host_date":"2026-11-25","host_time":"07:00:0[12]"/.test(ok.json), ok && ok.json);
+  assert.ok(state.logs.every((l) => !l.json.includes(SECRET)), "a run-log note holds the memo");
+  fs.rmSync(root, { recursive: true });
+});
+
 test("review P2: a file whose every record is rejected keeps the pointer; once replaced, the next run loads it", async () => {
   const root = system({ daily_2026_11_20: { lines: ["NOT A RECORD"] } });
   reset("daily_2026_11_19");
