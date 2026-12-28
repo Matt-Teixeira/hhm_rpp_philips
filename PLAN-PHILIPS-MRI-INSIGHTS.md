@@ -6,7 +6,7 @@ last change `ddf4360`), rehearsed (§8.5), yours to apply. **MRI-2 built**: logc
 (`0a47687`, §9.6), the magnet extract (`f374317`, §9.3) and the throttled backfill with the watermark hand-over
 (`420b8b2`, §9.4); prod dry runs equal the independent SQL. **MRI-3 built** (§10): daily, families, the pending
 days, read-only coverage / capabilities / inventory; local PG check clean. Next: Codex round 2
-(`REVIEW-MRI-1-2-3-ROUND2-HANDOFF.md`), then MRI-4 findings.
+(`REVIEW-MRI-ROUND2-HANDOFF.md`), then MRI-4 findings.
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
