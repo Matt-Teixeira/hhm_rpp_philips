@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-28):** **CV-5 CLOSED** (§10.14) and **CV-4 CLOSED** (§12.9): on prod, five clean days, `verify-findings` PASS 99 = 99. **CV-6b built** (§12.10, `reports` `50be72f` on DEV): findings on the viewer, verify 0 differences, 28 / 28 probes. Next: its review (`REVIEW-CV6B-HANDOFF.md`), then your look at the page. After that, Philips CV insights are complete.
+**Next (2026-12-28):** **CV-5 CLOSED** (§10.14) and **CV-4 CLOSED** (§12.9): on prod, five clean days, `verify-findings` PASS 99 = 99. **CV-6b built and reviewed** (§12.10–§12.11, `reports` `d0a0df5` on DEV): findings on the viewer; the review is closed (0 P1, all fixed); verify 0 differences, 29 / 29 probes. Next: your look at the page. After that, Philips CV insights are complete.
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -2585,3 +2585,28 @@ no migration.
 **Next:** one review (`REVIEW-CV6B-HANDOFF.md`). Then you look at the page
 (`sme_reports/out/Avante-Philips-CV-Insights-Internal-2026-12-28.html`), and after that Philips CV insights are
 complete.
+
+### 12.11 Review of CV-6b (2026-12-28, Codex, `REVIEW-CV6B-CODEX.md`): 0 P1, 2 P2, 6 P3, all fixed, closed
+
+Fixes: `reports` `d0a0df5` (DEV).
+
+| # | Finding | Fix |
+|---|---|---|
+| P2-1 | The guard's `os:` pattern refused valid sources (`os:.NET Runtime`, `os:MSSQL$SQLEXPRESS`), so one storm on them would block every build, and it accepted unreviewed text. The dotted Philips service name tripped the host scan | `philips_cv/os_sources.js`: a copy of the writer's 46 reviewed sources, tested equal to `labels_reviewed.js` when that checkout is present. `os:` dims in daily rows, codes and evidence must match exactly (or be `os:other`); a reviewed one is not scanned as text |
+| P2-2 | Findings used every stored day, while the page cut days at as_of (a clock ahead) and ended the axis at the last counted day (quiet covered days left out). Cards, counts and marks could run past the charts | **One cutoff: the rules' days.** The page uses every stored device day, and a system's last data day is its newest day with rows or coverage. as_of sets only the reporting window and the file name. Verify does the same on its own and checks every `data_through` is inside the axis. No prod value changed: 0 systems had coverage past their last counted day, or days past the snapshot |
+| P3-3 | A system with a finding but no errors panel drew no bands | A "Findings timeline" panel stands in for the errors panel; browser test, including a period after the event |
+| P3-4 | The Open findings tiles counted attention (not info) under a total label | They count every open finding; attention sets the colour |
+| P3-5 | A generator change read "tube changed", and the inventory used a per-field first day unlike the rule | The band says "tube or generator changed". Part changes follow the rule (first serial of either field), in the model and in verify. On prod: 0 either way |
+| P3-6 | Verify missed a dropped null field (undefined = null) | Each card's key set is compared too; new probe |
+| P3-7 | Cards were compared by position, so the order probe was caught by field differences; the attention-order fallback changed a field instead | Fields paired by (key, opened_at); a probe that names a check must hit it; the fallback is "n/a" |
+| P3-8 | An evidence code missing from the catalog passed | "Missing from the catalog" and "not listed on the page" are separate checks, unit-tested. Prod: 61 / 61 evidence codes are in the catalog |
+
+**After the fixes:**
+- Philips unit tests 15 / 15; GE CV 13 + 4, GE CT 14; GE CT / CV pages byte-identical.
+- `check_philips_cv.js` PASS (with the findings-panel case).
+- `verify.js` on prod: 0 differences in 7,516 comparisons.
+- `--probe`: 29 / 29 planted errors caught, each by its own check where one is named.
+- Real build: 2.34 MB, 100 cards, 14 marks, clean scan.
+
+The findings converged with no P1, so the review is closed (no confirmation round). **Next: your look at the page;
+then Philips CV insights are complete.**
