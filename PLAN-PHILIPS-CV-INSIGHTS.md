@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-22):** **CV-5 CLOSED** (§10.14); the stage stays on (`b12f28c`). CV-6 page reviewed: OK (Q67). **CV-4 findings: Q68–Q86 AGREED; built and rehearsed locally (§12.8)**: Philips `insight/philips_cv/findings/` + GE migration `012_philips_cv_findings` (MRI-1 moves to 013). Next: one review of both (§12.7 step 4), then the prod steps (`~/philips_cv_evidence/PROD-STEPS-CV4.md`).
+**Next (2026-12-28):** **CV-5 CLOSED** (§10.14) and **CV-4 CLOSED** (§12.9): on prod, five clean days, `verify-findings` PASS 99 = 99. Both stay on. Next: **CV-6b** (Q86), the viewer's findings panel and open-findings column, in `hhm_rpp_ge`. After it, Philips CV insights are complete.
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -2505,3 +2505,36 @@ Prod, read-only, before 012 (`out/98_cv4_verify_preprod_20261222.txt`):
 - inventory PASS;
 - independent SQL 99 findings;
 - the table and catalog are still empty, as expected.
+
+### 12.9 CV-4 closed (2026-12-28): five clean days met, verify PASS
+
+On prod: GE `2b44d41` (migration 012 applied 2026-12-22 20:26 UTC) and Philips `4b21c55`. `findings --apply`
+ran at 20:41 (99 findings, 27 open), and the stage step was switched on before the 21:18 run. Window: 2026-12-22
+21:18 to 2026-12-28 12:48 UTC (about 135 h). Watch, job state, GE fingerprint and verify output:
+`~/philips_cv_evidence/out/99_cv4_fivedays_20261228.txt`. Verify ran read-only from the dev machine on the same
+code as prod.
+
+| Check (§12.6, PROD-STEPS-CV4 §8) | Result |
+|---|---|
+| slots | 270 / 271 with one run; 1 missing (below); none duplicate |
+| stage | a summary on every run, clean every run; a findings step on every run; 0 stage errors; no "derive not caught up" skips |
+| reconcile | ok on every UTC date, differ 0, left 0 |
+| ingest | 0 ingest errors; 37 WARN per run, as the baseline |
+| time | stage median 7.3 s (no new export), 16.2 s (with exports), 39.8 s (reconciliation run); max run 60.7 s; 0 stage sessions / advisory locks left |
+| end state | extract = derive = findings watermark 140680864; pending 0 |
+| verify-findings | PASS: independent SQL 99 = table 99, 0 missing / extra / differ; catalog 8 = registry; invariants and evidence ok |
+| GE | non-`pcv_` catalog fingerprint unchanged (29 rows); `ge_cv` findings unchanged; `ge_ct` (125 → 127) and `ge_mri` changed through their own runs, as expected |
+
+Three things needed an explanation:
+- **The 2026-12-28 07:18 slot has no run.** At that slot the host's whole :16–:18 cron batch is missing, not
+  only Philips CV: `data_acquisition` (:16), `mmb-rpp` (:17) and every `hhm_rpp_philips` job (CT, MRI RMMU /
+  MONITOR, CV). The :19 MRI_LOG jobs ran. The 07:48 run was clean, with a findings step, and its watermarks were
+  equal. That is a host / cron event outside this job, and the design absorbs it (each run catches up). **Accepted.**
+- **Stage times are higher than in CV-5** (no-export median 1.4 → 7.3 s). That is the findings step, which replays
+  every system on every run (§12.8 deviation, Q79). It stays well inside the slot.
+- **Saved files 5 / 29:** retention again (§10.14). The oldest `log.saved_files` row is 2026-12-26 13:18. All 5
+  exports since then have their row, and none before it does.
+
+The findings were 99 / 27 open at both ends of the window.
+
+CV-4 is done. The step stays on. Rollback stays as in PROD-STEPS-CV4. Next: CV-6b (Q86), the viewer's findings panel.
