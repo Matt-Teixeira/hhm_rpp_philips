@@ -15,6 +15,13 @@
 //       READ-ONLY without --apply: the groups captured since --from (default: the earlier of 3 days ago and one day
 //       before the last successful reconcile --apply) whose source (rows, max id) differs from their captures row.
 //       With --apply (confirmation as above): re-reads them; the watermark doesn't move.
+//   node insight/philips_mri/cli.js backfill --from DATE --to DATE [--apply [--days N] [--pause-ms N]]
+//       The throttled first fill (plan §9.4), capture days [from, to). READ-ONLY without --apply: the days left after
+//       the backfill's progress row. With --apply (confirmation as above): day by day, batches of 100,000 rows with a
+//       pause between (default 2000 ms); --days stops after N days. Resumes where a stopped run ended.
+//   node insight/philips_mri/cli.js start-watermark --to DATE [--apply]
+//       READ-ONLY without --apply: the watermark the regular extract would start from after a backfill through the
+//       day before --to. With --apply: writes it; refused while the extract already has one or the backfill is short.
 //   node insight/philips_mri/cli.js magnet [--source rmmu_magnet|stt_magnet] [--apply]
 //       The magnet extract (plan §9.3). READ-ONLY without --apply: every source row into memory, content-deduped, and
 //       compared with the independent SQL (verify_magnet.js) per system x dim x value. With --apply (confirmation
@@ -39,7 +46,7 @@ const utc = (k, v) => {
 function args(argv, now = new Date()) {
   const a = { cmd: "dry-run", apply: false, system: null, batches: null, from: null, to: null };
   let i = 0;
-  if (["verify", "reconcile", "magnet", "magnet-verify"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
+  if (["verify", "reconcile", "magnet", "magnet-verify", "backfill", "start-watermark"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
   const val = (k) => { const v = argv[++i]; if (v === undefined) throw new Error(`${k} needs a value`); return v; };
   for (; i < argv.length; i++) {
     const k = argv[i];
@@ -48,6 +55,8 @@ function args(argv, now = new Date()) {
     else if (k === "--system") { a.system = val(k); if (!/^[A-Z0-9_]+$/.test(a.system)) throw new Error("--system needs a system id"); }
     else if (k === "--batches") { const v = val(k); if (!/^[1-9]\d*$/.test(v)) throw new Error("--batches needs a positive integer"); a.batches = Number(v); }
     else if (k === "--source") { a.source = val(k); if (!["rmmu_magnet", "stt_magnet"].includes(a.source)) throw new Error("--source is rmmu_magnet or stt_magnet"); }
+    else if (k === "--days") { const v = val(k); if (!/^[1-9]\d*$/.test(v)) throw new Error("--days needs a positive integer"); a.days = Number(v); }
+    else if (k === "--pause-ms") { const v = val(k); if (!/^\d+$/.test(v)) throw new Error("--pause-ms needs a whole number"); a.pause_ms = Number(v); }
     else if (k === "--from") a.from = utc(k, val(k));
     else if (k === "--to") a.to = utc(k, val(k));
     else throw new Error(`unknown argument ${k}`);
@@ -57,6 +66,18 @@ function args(argv, now = new Date()) {
   if (a.cmd.startsWith("magnet")) {
     if (a.batches || a.from || a.to || a.system) throw new Error(`${a.cmd} takes only --source${a.cmd === "magnet" ? " and --apply" : ""}`);
     if (a.cmd === "magnet-verify" && a.apply) throw new Error("magnet-verify is read-only");
+    return a;
+  }
+  if ((a.days || a.pause_ms !== undefined) && !(a.cmd === "backfill" && a.apply)) throw new Error("--days and --pause-ms are for backfill --apply");
+  if (a.cmd === "backfill" || a.cmd === "start-watermark") {
+    const day = (k, v) => { if (!/T00:00:00\.000Z$/.test(v)) throw new Error(`${a.cmd} ${k} needs a date`); return v.slice(0, 10); };
+    if (a.batches || a.system) throw new Error(`${a.cmd} takes no --batches or --system`);
+    if (a.cmd === "start-watermark" && (a.from || !a.to)) throw new Error("start-watermark takes --to and optionally --apply");
+    if (a.cmd === "backfill" && (!a.from || !a.to)) throw new Error("backfill takes --from and --to");
+    if (a.to && Date.parse(a.to) > now.getTime()) throw new Error(`${a.cmd} --to must not be in the future`);
+    if (a.from) a.from = day("--from", a.from);
+    a.to = day("--to", a.to);
+    if (a.from && a.from >= a.to) throw new Error("--from must be before --to");
     return a;
   }
   if (a.cmd === "dry-run" && a.apply) a.cmd = "apply";
@@ -149,10 +170,12 @@ async function main(argv) {
   const print = (x) => process.stdout.write(JSON.stringify(x, null, 1) + "\n");
   const log = (m) => process.stderr.write(m + "\n");
   try {
-    if (a.cmd === "dry-run" || a.cmd === "verify" || a.cmd === "magnet-verify" || ((a.cmd === "reconcile" || a.cmd === "magnet") && !a.apply)) {
+    if (a.cmd === "dry-run" || a.cmd === "verify" || a.cmd === "magnet-verify" || (["reconcile", "magnet", "backfill", "start-watermark"].includes(a.cmd) && !a.apply)) {
       const db = connect("readonly", { applicationName: "insight-philips-mri", statementTimeoutMs: 600000 });
       try {
         if (a.cmd === "magnet" || a.cmd === "magnet-verify") { const r = await magnet_check(db, pgp, a, log); print(r); return magnet_clean(r) ? 0 : 2; }
+        if (a.cmd === "backfill") { const L = require("./load"); print(await db.tx(ro_tx(pgp), (c) => L.backfill_status(c, a))); return 0; }
+        if (a.cmd === "start-watermark") { const L = require("./load"); print(await db.tx(ro_tx(pgp), (c) => L.start_watermark_plan(c, a))); return 0; }
         if (a.cmd === "reconcile") { const { reconcile_plan } = require("./load"); print(await db.tx(ro_tx(pgp), (c) => reconcile_plan(c, { from: a.from }))); return 0; }
         const r = a.cmd === "dry-run" ? await dry_run(db, pgp, { ...a, log }) : await verify(db, pgp, a);
         print(r);
@@ -166,6 +189,8 @@ async function main(argv) {
       const run_id = crypto.randomUUID();
       const r = await L.with_lock(db, async (conn) => {
         const pre = await L.preflight(conn, { mode: "apply", sources: a.cmd === "magnet" ? magnet_sources(a).map((x) => require("./magnet").SOURCES[x].table) : undefined });
+        if (a.cmd === "backfill") return { preflight: pre, ...(await L.backfill(conn, { from: a.from, to: a.to, run_id, max_days: a.days, pause_ms: a.pause_ms, log, safe_message })) };
+        if (a.cmd === "start-watermark") return { preflight: pre, ...(await L.set_start_watermark(conn, { to: a.to, run_id })) };
         if (a.cmd === "apply") return { preflight: pre, ...(await L.extract_step(conn, { run_id, system: a.system, max_batches: a.batches, log, safe_message })) };
         if (a.cmd === "magnet") {
           const M = require("./magnet");

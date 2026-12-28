@@ -112,6 +112,21 @@ test("Codex P3-4: CLI times need a zone and go to SQL as UTC; a date alone is UT
   assert.strictEqual(args(["reconcile", "--from", "2026-12-01"], now).from, "2026-12-01T00:00:00.000Z");
 });
 
+test("backfill / start-watermark arguments: whole UTC days, --to not in the future, --days and --pause-ms only with backfill --apply", () => {
+  const now = new Date("2026-12-28T15:00:00Z");
+  const b = args(["backfill", "--from", "2026-07-01", "--to", "2026-12-28", "--apply", "--days", "3", "--pause-ms", "0"], now);
+  assert.deepStrictEqual([b.cmd, b.from, b.to, b.apply, b.days, b.pause_ms], ["backfill", "2026-07-01", "2026-12-28", true, 3, 0]);
+  assert.deepStrictEqual([args(["backfill", "--from", "2026-07-01", "--to", "2026-12-28"], now).apply], [false]);
+  assert.throws(() => args(["backfill", "--from", "2026-07-01T05:00Z", "--to", "2026-12-28"], now), /needs a date/);
+  assert.throws(() => args(["backfill", "--from", "2026-07-01", "--to", "2026-12-29"], now), /future/);
+  assert.throws(() => args(["backfill", "--to", "2026-12-28"], now), /--from and --to/);
+  assert.throws(() => args(["backfill", "--from", "2026-07-01", "--to", "2026-12-28", "--days", "3"], now), /backfill --apply/);
+  assert.throws(() => args(["backfill", "--from", "2026-07-01", "--to", "2026-12-28", "--system", "SME1"], now), /no --batches or --system/);
+  assert.throws(() => args(["--apply", "--days", "2"], now), /backfill --apply/);
+  assert.deepStrictEqual([args(["start-watermark", "--to", "2026-12-28"], now).to], ["2026-12-28"]);
+  assert.throws(() => args(["start-watermark", "--from", "2026-07-01", "--to", "2026-12-28"], now), /takes --to/);
+});
+
 test("Codex P2-5: dry run and verify exit 2 on a cell or a severity difference, 0 when clean (database stubbed)", async () => {
   const dbmod = require.resolve(path.join(__dirname, "..", "..", "db"));
   const pgp = require("pg-promise")();

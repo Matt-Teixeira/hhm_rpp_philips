@@ -321,6 +321,91 @@ async function reconcile_plan(c, { days = 3, system = null, from = null, now = n
   return { since, watermark: W, groups: src.length, differ: out };
 }
 
+// ---------------------------------------------------------------- backfill (plan §9.4)
+// Captures 2026-07 -> now, one capture day at a time, throttled: whole groups in batches of BACKFILL_ROWS rows, each
+// in its own REPEATABLE READ transaction, a pause between batches (outside any transaction). Progress: job_state
+// 'philips_mri_backfill' (stats.done_through = the last finished capture day), so a stopped run resumes. The regular
+// watermark is not touched; set_start_watermark() hands over once the backfill reaches its end day.
+const BACKFILL_JOB = "philips_mri_backfill";
+const BACKFILL_ROWS = 100000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const next_day = (d) => new Date(Date.parse(`${d}T00:00:00Z`) + 864e5).toISOString().slice(0, 10);
+
+// [from, to) capture days, resuming after done_through when it is inside the range
+function backfill_days(from, to, done_through = null) {
+  const out = [];
+  if (done_through && done_through >= to) return out; // already through the range: reconcile repairs, not a redo
+  let d = done_through && done_through >= from && done_through < to ? next_day(done_through) : from;
+  for (; d < to; d = next_day(d)) out.push(d);
+  return out;
+}
+
+async function backfill(conn, { from, to, run_id, started_at = new Date(), pause_ms = 2000, batch_rows = BACKFILL_ROWS, max_days = null, log = () => {}, safe_message = (e) => String(e && e.message) }) {
+  const job = await read_job(conn, BACKFILL_JOB);
+  const done = job && job.last_run_stats && job.last_run_stats.done_through;
+  const days = backfill_days(from, to, done).slice(0, max_days == null ? undefined : max_days);
+  const stats = { ...new_stats("backfill"), from, to, done_through: done || null, days: 0 };
+  try {
+    for (const day of days) {
+      const listed = await conn.any(LIST_RANGE_SQL, [`${day}T00:00:00Z`, `${next_day(day)}T00:00:00Z`, null]);
+      const totals = await totals_of(conn, listed);
+      const stored = await db_store(conn).stored(listed.map((x) => ({ system_id: x.system_id, g: x.g })));
+      const plan = plan_batches(listed, totals, stored, 0, { batch_rows });
+      for (const b of plan.batches) {
+        const next = JSON.parse(JSON.stringify(stats));
+        await conn.tx(rr_tx, async (t) => {
+          await process_batch(t, db_store(t), b.groups, { stats: next, log });
+          next.batches++;
+          await write_job(t, { job: BACKFILL_JOB, watermark_id: 0, run_id, started_at, status: "ok", stats: next });
+        });
+        Object.assign(stats, next);
+        if (pause_ms) await sleep(pause_ms);
+      }
+      stats.done_through = day; stats.days++;
+      await conn.tx((t) => write_job(t, { job: BACKFILL_JOB, watermark_id: 0, run_id, started_at, status: "ok", stats }));
+      log(`backfill: ${day} done (${listed.length} groups, ${plan.candidates} read); ${stats.rows} rows so far`);
+    }
+  } catch (e) {
+    // done_through stays at the last finished day: the next run redoes this day (stored groups are skipped as unchanged)
+    stats.error = safe_message(e);
+    await conn.tx((t) => write_job(t, { job: BACKFILL_JOB, watermark_id: 0, run_id, started_at, status: "error", stats })).catch(() => {});
+    throw e;
+  }
+  return { ...stats, left_days: backfill_days(from, to, stats.done_through).length };
+}
+
+// The regular watermark after a backfill through `to` (exclusive): just below the first id captured at or after `to`
+// (or the highest id when none is), only while the regular job has no watermark. Groups captured before `to` with
+// higher ids are listed again by the regular path and skipped as unchanged (their captures row matches).
+// Read-only: what set_start_watermark would write, and whether it may.
+async function start_watermark_plan(c, { to }) {
+  const job = await read_job(c);
+  const bf = await read_job(c, BACKFILL_JOB);
+  const done = (bf && bf.last_run_stats && bf.last_run_stats.done_through) || null;
+  const r = await c.one(`SELECT (SELECT min(id) FROM ${SRC} WHERE capture_datetime >= $1::timestamptz)::text AS first_after,
+                                (SELECT max(id) FROM ${SRC})::text AS top`, [`${to}T00:00:00Z`]);
+  const watermark = r.first_after !== null ? Number(r.first_after) - 1 : Number(r.top || 0);
+  const refuse = job && Number(job.watermark_id) > 0 ? `${JOB} already has watermark ${job.watermark_id}`
+    : !done || next_day(done) < to ? `the backfill is done through ${done || "nothing"}, not through the day before ${to}`
+    : null;
+  return { to, done_through: done, watermark, refuse };
+}
+
+async function set_start_watermark(conn, { to, run_id, started_at = new Date() }) {
+  const p = await start_watermark_plan(conn, { to });
+  if (p.refuse) throw new Error(`refusing: ${p.refuse}`);
+  await conn.tx((t) => write_job(t, { watermark_id: p.watermark, run_id, started_at, status: "ok", stats: { set_by: "backfill", to } }));
+  return p;
+}
+
+// Read-only: the days a backfill run would still do.
+async function backfill_status(c, { from, to }) {
+  const job = await read_job(c, BACKFILL_JOB);
+  const done = (job && job.last_run_stats && job.last_run_stats.done_through) || null;
+  const days = backfill_days(from, to, done);
+  return { from, to, done_through: done, last_status: job ? job.last_run_status : null, days_left: days.length, next_day: days[0] || null };
+}
+
 // ---------------------------------------------------------------- dry run
 // READ-ONLY: extract the groups captured in [from, to) as if nothing were extracted, in memory.
 // -> cells: Map 'system|day|metric|dim' -> { n, max } (facts and tallies), plus stats.
@@ -342,7 +427,8 @@ async function run_dry(c, { from, to, system = null, log = () => {} }) {
 }
 
 module.exports = {
-  extract_step, reconcile_plan, reconcile_since, run_dry, rr_tx, RECONCILE_JOB, process_batch, plan_batches, final_watermark, preflight, catalog_diff, read_job, write_job,
+  extract_step, reconcile_plan, reconcile_since, run_dry, rr_tx, RECONCILE_JOB,
+  backfill, backfill_days, backfill_status, set_start_watermark, start_watermark_plan, BACKFILL_JOB, BACKFILL_ROWS, next_day, process_batch, plan_batches, final_watermark, preflight, catalog_diff, read_job, write_job,
   db_store, mem_store, new_stats, with_lock, gkey, read_group, totals_of,
   JOB, LOCK_KEY, BATCH_ROWS, MIN_SCHEMA_VERSION, LIST_SQL, LIST_RANGE_SQL, TOTALS_SQL, RECENT_GROUPS_SQL, AGG_SQL, ROWS_SQL, FACT_CS, TALLY_CS,
 };

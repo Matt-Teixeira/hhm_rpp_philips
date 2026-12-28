@@ -535,6 +535,28 @@ As Philips CV's extract (CV §8.4, §10.4), changed where logcurrent is simpler 
 - **(design) Backfill 2026-07 → now (≈ 1.5 G rows, 418 GB):** one month partition at a time, sequential, the same
   prefilter grouped by capture, throttled (a pause between groups), run by you off-hours with `setsid`. It is the
   one heavy read in the plan; the dry run reports its rate on one day first, so you choose the window.
+- **Built 2026-12-28 (`load.js` `backfill`, `start_watermark_plan` / `set_start_watermark`; `cli.js backfill`,
+  `cli.js start-watermark`).** One capture day at a time, not one month (the day is the unit `LIST_RANGE_SQL` and
+  the dry run already use): the day's groups, skipped when their captures row matches the source (rows, max id), the
+  rest in batches of 100,000 rows, each its own REPEATABLE READ transaction, a pause between batches (default 2 s,
+  outside any transaction), under the extract's advisory lock. Progress is its own `job_state` row
+  `philips_mri_backfill` (`stats.done_through` = last finished capture day); a stopped or failed run resumes at the
+  next unfinished day (the failed day is redone; its stored groups are skipped). The regular watermark is not
+  touched, and `--apply` without a watermark keeps refusing (P2-9) until the hand-over:
+  `start-watermark --to D` sets it just below the first source id captured at or after `D`, refused while the
+  extract already has one or while the backfill is not done through the day before `D`. Groups captured before `D`
+  with higher ids are listed again by the regular path and skipped as unchanged; a late chunk below the watermark is
+  the reconcile's (§9.2).
+  - Order: `backfill --from 2026-07-01 --to <today> --apply --days 1` (measures one day), then without `--days`
+    (`setsid -f`), then `start-watermark --to <today>` (read-only preview), then with `--apply`, then the regular
+    `--apply`, then `verify` over the backfilled range. Rate: the 2026-12-27 dry run extracted one capture day in
+    87 s, so ≈ 4–5 h of reads for 181 days plus writes and pauses; earlier months may be lighter or heavier.
+  - Tests: `test/load.test.js` (resume, failure row, per-batch progress, hand-over refusals and value) and
+    `test/verify.test.js` (arguments); 12 of 12 mutations caught. Local PG14
+    (`~/philips_mri_evidence/mri2/review1/pg/backfill_apply.js`): the regular extract refused; one day backfilled;
+    the hand-over refused (short); resumed; a third run read nothing; hand-over at the first id of the last day − 1;
+    the regular extract read the last day's 2 groups and skipped the earlier group with later ids; verify over all
+    three days 126 cells and 42 severity cells, 0 differences.
 
 ### 9.5 Exit (§4)
 
