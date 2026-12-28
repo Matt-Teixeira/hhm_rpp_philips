@@ -1,0 +1,134 @@
+#!/usr/bin/env node
+"use strict";
+// Manual Philips MRI extract commands (PLAN-PHILIPS-MRI-INSIGHTS.md §9). The live stage (MRI-5) will run from the
+// PHILIPS_MRI_LOG jobs; here the manual commands.
+//   node insight/philips_mri/cli.js [--dry-run] [--from ISO --to ISO] [--system S]
+//       DEFAULT. READ-ONLY (one REPEATABLE READ, read-only transaction). Extracts the capture groups captured in
+//       [from, to) (default: the last 2 hours) in memory, as if nothing were extracted, and compares them with the
+//       independent SQL (verify.js): cells per system x day x metric, and the E / W / F identity per group.
+//   node insight/philips_mri/cli.js --apply [--system S] [--batches N]
+//       Asks for the database name, then APPLY. As insight_writer: from the watermark, one transaction per batch.
+//       --system extracts one system and leaves the shared watermark where it is. Run `verify` after.
+//   node insight/philips_mri/cli.js verify --from ISO --to ISO [--system S]
+//       READ-ONLY. The stored rows of the capture groups in [from, to) against the independent SQL.
+//   node insight/philips_mri/cli.js reconcile [--apply]
+//       READ-ONLY without --apply: the groups of the last 3 capture days whose source (rows, max id) differs from
+//       their captures row. With --apply (confirmation as above): re-reads them; the watermark doesn't move.
+// Output: counts, system ids, metric keys and closed dims only (Q5, Q21).
+const crypto = require("crypto");
+const readline = require("readline");
+
+const ISO = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z?)?$/;
+
+function args(argv, now = new Date()) {
+  const a = { cmd: "dry-run", apply: false, system: null, batches: null, from: null, to: null };
+  let i = 0;
+  if (["verify", "reconcile"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
+  const val = (k) => { const v = argv[++i]; if (v === undefined) throw new Error(`${k} needs a value`); return v; };
+  for (; i < argv.length; i++) {
+    const k = argv[i];
+    if (k === "--dry-run") { if (a.cmd !== "dry-run") throw new Error("--dry-run is the default command only"); }
+    else if (k === "--apply") a.apply = true;
+    else if (k === "--system") { a.system = val(k); if (!/^[A-Z0-9_]+$/.test(a.system)) throw new Error("--system needs a system id"); }
+    else if (k === "--batches") { const v = val(k); if (!/^[1-9]\d*$/.test(v)) throw new Error("--batches needs a positive integer"); a.batches = Number(v); }
+    else if (k === "--from") { a.from = val(k); if (!ISO.test(a.from)) throw new Error("--from needs an ISO date or time (UTC)"); }
+    else if (k === "--to") { a.to = val(k); if (!ISO.test(a.to)) throw new Error("--to needs an ISO date or time (UTC)"); }
+    else throw new Error(`unknown argument ${k}`);
+  }
+  if (argv.includes("--dry-run") && a.apply) throw new Error("--dry-run and --apply exclude each other");
+  if (a.cmd === "dry-run" && a.apply) a.cmd = "apply";
+  if (a.cmd === "apply" && (a.from || a.to)) throw new Error("--apply works from the watermark: no --from / --to");
+  if (a.cmd === "verify" && (a.apply || a.batches || !a.from || !a.to)) throw new Error("verify takes --from, --to and optionally --system");
+  if (a.cmd === "reconcile" && (a.batches || a.from || a.to || a.system)) throw new Error("reconcile takes only --apply");
+  if (a.cmd === "dry-run") {
+    if (a.batches) throw new Error("--batches is only for --apply");
+    a.to = a.to || now.toISOString();
+    a.from = a.from || new Date(Date.parse(a.to) - 2 * 3600e3).toISOString();
+  }
+  if (a.from && a.to && Date.parse(a.from) >= Date.parse(a.to)) throw new Error("--from must be before --to");
+  return a;
+}
+
+const ro_tx = (pgp) => ({ mode: new pgp.txMode.TransactionMode({ tiLevel: pgp.txMode.isolationLevel.repeatableRead, readOnly: true }) });
+
+async function dry_run(db, pgp, { from, to, system = null, log = () => {} }) {
+  const { run_dry } = require("./load");
+  const V = require("./verify");
+  return db.tx(ro_tx(pgp), async (c) => {
+    const t0 = Date.now();
+    const r = await run_dry(c, { from, to, system, log });
+    const t1 = Date.now();
+    const want = await V.expected(c, { from, to, system });
+    const cells = V.compare(r.cells, want.cells);
+    const id = V.identity(r.captures, V.dry_severity_rows(r.groups), want.ewf);
+    const by = {};
+    for (const [k, v] of r.cells) { const m = k.split("|")[2]; by[m] = (by[m] || 0) + v.n; }
+    return { range: { from, to, system }, groups: r.plan.groups, batches: r.plan.batches, ms: { extract: t1 - t0, sql: Date.now() - t1 }, stats: r.stats,
+      by_metric: by, cells: { compared: cells.cells, n_diffs: cells.diffs.length, diffs: cells.diffs.slice(0, 30) },
+      identity: { groups: id.groups, n_diffs: id.diffs.length, diffs: id.diffs.slice(0, 30) } };
+  });
+}
+
+async function verify(db, pgp, { from, to, system = null }) {
+  const V = require("./verify");
+  return db.tx(ro_tx(pgp), async (c) => {
+    const want = await V.expected(c, { from, to, system });
+    const got = await V.stored(c, { from, to, system });
+    const cells = V.compare(got.cells, want.cells);
+    const id = V.identity(got.captures, got.severity_rows, want.ewf);
+    return { range: { from, to, system }, cells: { compared: cells.cells, n_diffs: cells.diffs.length, diffs: cells.diffs.slice(0, 30) },
+      identity: { groups: id.groups, n_diffs: id.diffs.length, diffs: id.diffs.slice(0, 30) } };
+  });
+}
+
+function ask(q) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  return new Promise((res) => rl.question(q, (x) => { rl.close(); res(x.trim()); }));
+}
+
+async function confirm(db) {
+  const name = (await db.one("SELECT current_database() AS d")).d;
+  if ((await ask(`Type the database name to continue: `)) !== name) throw new Error("not confirmed");
+  if ((await ask(`This writes insight.philips_mri_* in "${name}". Type APPLY to continue: `)) !== "APPLY") throw new Error("not confirmed");
+}
+
+async function main(argv) {
+  const a = args(argv);
+  const { connect, pgp } = require("../db");
+  const { safe_message } = require("../philips_cv/safe_error");
+  const print = (x) => process.stdout.write(JSON.stringify(x, null, 1) + "\n");
+  const log = (m) => process.stderr.write(m + "\n");
+  try {
+    if (a.cmd === "dry-run" || a.cmd === "verify" || (a.cmd === "reconcile" && !a.apply)) {
+      const db = connect("readonly", { applicationName: "insight-philips-mri", statementTimeoutMs: 600000 });
+      try {
+        if (a.cmd === "dry-run") print(await dry_run(db, pgp, { ...a, log }));
+        else if (a.cmd === "verify") print(await verify(db, pgp, a));
+        else { const { reconcile_plan } = require("./load"); print(await db.tx(ro_tx(pgp), (c) => reconcile_plan(c))); }
+      } finally { await db.$pool.end(); }
+      return 0;
+    }
+    const L = require("./load");
+    const db = connect("writer", { applicationName: "insight-philips-mri", statementTimeoutMs: 600000 });
+    try {
+      await confirm(db);
+      const run_id = crypto.randomUUID();
+      const r = await L.with_lock(db, async (conn) => {
+        const pre = await L.preflight(conn, { mode: "apply" });
+        if (a.cmd === "apply") return { preflight: pre, ...(await L.extract_step(conn, { run_id, system: a.system, max_batches: a.batches, log, safe_message })) };
+        const plan = await L.reconcile_plan(conn);
+        if (!plan.differ.length) return { preflight: pre, reconcile: plan };
+        const x = await L.extract_step(conn, { run_id, log, safe_message, groups_override: plan.differ });
+        return { preflight: pre, reconcile: { ...plan, repaired: plan.differ.length - x.behind_groups, stats: x.stats } };
+      });
+      print(r);
+    } finally { await db.$pool.end(); }
+    return 0;
+  } catch (e) {
+    process.stderr.write(`FAILED: ${safe_message(e)}\n`);
+    return 1;
+  }
+}
+
+if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+module.exports = { args, dry_run, verify, main };

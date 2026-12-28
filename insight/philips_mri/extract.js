@@ -6,7 +6,7 @@
 //   rows: the prefiltered rows (rules.passes_prefilter, done in SQL): id, device time, event type, subsystem, message.
 // -> { capture, tallies, facts }: the philips_mri_captures row, the tallies (pmr.trace from aggs, pmr.image from
 //    rows), the facts. The message text stays inside classify() (Q21).
-const { RULE_VERSION, classify, check_fact, trace_dim, TALLIED, passes_prefilter } = require("./rules");
+const { RULE_VERSION, classify, check_fact, trace_dim, TALLIED, SEVERITY, SEVERE_TYPES, passes_prefilter } = require("./rules");
 
 const HISTORY_START = "2026-07-01"; // Q9; the first facts partition
 const PART_END = "2029-01-01";      // the end of 013's partitions
@@ -14,10 +14,13 @@ const PART_END = "2029-01-01";      // the end of 013's partitions
 // Device day of a device time 'YYYY-MM-DDTHH:MI:SS[.ffffff]'.
 const day_of = (t) => t.slice(0, 10);
 
-// Skip reasons (philips_mri_captures.skipped). Counts of rows; the rule categories count prefiltered rows only.
+// Skip reasons (philips_mri_captures.skipped), counts of rows. The rule categories count the in-range E / W / F
+// rows that keep no severity fact, by the category of the rule that took them (spectrometer_dump: the lines of a
+// spectrometer dump after its head), so that per group: E / W / F rows = rows with a severity fact + those counts
+// (verify.js checks it against the source).
 const new_skipped = () => ({ no_time: 0, row_type: 0, before_history: 0, outside_partitions: 0,
-  continuation: 0, dump: 0, ignore: 0, console: 0, gradient_unparsed: 0, prefilter_extra: 0 });
-const SKIP_CATS = new Set(["continuation", "dump", "ignore", "console"]);
+  continuation: 0, dump: 0, ignore: 0, console: 0, spectrometer_dump: 0, gradient_unparsed: 0, prefilter_extra: 0 });
+const EWF_SKIP = { continuation: "continuation", dump: "dump", ignore: "ignore", console: "console", trace: "spectrometer_dump" };
 
 // in range = a dated 'D' row whose device day is inside the facts partitions
 function cell_class(a) {
@@ -55,7 +58,12 @@ function build_group(system_id, g, aggs, rows) {
     if (!r.t || day_of(r.t) < HISTORY_START || day_of(r.t) >= PART_END) throw new Error("pmr: a prefiltered row outside the facts range");
     if (!passes_prefilter(String(r.event_type || "").trim(), r.message)) { skipped.prefilter_extra++; continue; }
     const c = classify(r);
-    if (SKIP_CATS.has(c.cat)) skipped[c.cat]++;
+    const et = String(r.event_type || "").trim();
+    if (SEVERE_TYPES.includes(et) && !c.facts.some((f) => SEVERITY.has(f.metric))) {
+      const why = EWF_SKIP[c.cat];
+      if (!why) throw new Error(`pmr: an E / W / F row kept no severity fact under rule category ${c.cat}`);
+      skipped[why]++;
+    }
     if (c.unparsed) skipped.gradient_unparsed++;
     for (const f of c.facts) {
       check_fact(f);

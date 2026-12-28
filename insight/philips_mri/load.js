@@ -302,7 +302,8 @@ async function run_dry(c, { from, to, system = null, log = () => {} }) {
     for (const f of b.facts) bump(`${f.system_id}|${f.host_local.slice(0, 10)}|${f.metric_key}|${f.dim}`, { n: 1, value: f.value_num });
     for (const x of b.tallies) bump(`${x.system_id}|${x.local_day}|${x.metric_key}|${x.dim}`, { n: x.n });
   }
-  return { plan: { groups: listed.length, batches: plan.batches.length }, stats, cells, captures: [...store.groups.values()].map((b) => b.capture) };
+  const groups = [...store.groups.values()];
+  return { plan: { groups: listed.length, batches: plan.batches.length }, stats, cells, groups, captures: groups.map((b) => b.capture) };
 }
 
 module.exports = {
