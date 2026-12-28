@@ -45,8 +45,8 @@ class PHILIPS_MRI_MONITORING {
         null
       );
       const file_data = await fs.readFile(complete_file_path);
-      const file_data_str = file_data.toString();
-      return file_data_str;
+      // NULs removed as get_monitor_delta.sh removes them, so both paths parse the same lines
+      return strip_nul(file_data.toString());
     } catch (error) {
       await addLogEvent(
         E,
@@ -214,13 +214,31 @@ class PHILIPS_MRI_MONITORING {
         [last_line, complete_file_path]
       );
 
-      // Will return null if no new lines detected
-      if (delta === null) {
+      // The cached anchor is not in the file (Codex MRI-1-2 P2.10). It used to look like "no new data", and the caller
+      // then moved the pointer to the file's last line: every line written since was skipped. The file was rotated,
+      // replaced, or the anchor scrolled out of a rolling window: in each case every line in it is unread, so it is
+      // read whole (as for a new system). A duplicate is possible only if the anchor text vanished from an
+      // otherwise unchanged file; a gap is not.
+      if (!delta.found) {
+        await addLogEvent(
+          W,
+          this.run_log,
+          "PHILIPS_MRI_MONITORING: get_monitor_delta",
+          det,
+          { job_id: this.job_id, sme: this.sme, file: complete_file_path, last_line,
+            message: "Cached line not found in the file (rotated, replaced or scrolled out): reading the whole file" },
+          null
+        );
+        return this.get_all_monitor_data(complete_file_path);
+      }
+
+      // null: the anchor was found and nothing follows it
+      if (delta.data === "") {
         // Get file's last mod datetime
         const file_mod_datetime = await execLastMod(this.lastModPath, [
           complete_file_path
         ]);
-        note.data = delta;
+        note.data = null;
         note.message = "File does not have new data";
         note.last_mod = file_mod_datetime;
         await addLogEvent(
@@ -235,8 +253,9 @@ class PHILIPS_MRI_MONITORING {
         return null;
       }
 
-      return delta.toString();
+      return delta.data;
     } catch (error) {
+      // the file could not be read: undefined, and the caller keeps the pointer
       console.log(error);
       await addLogEvent(
         E,

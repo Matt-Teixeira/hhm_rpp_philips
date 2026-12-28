@@ -33,7 +33,7 @@ test("build_group: capture row, skip counts, trace tallies from the aggregates; 
   assert.deepStrictEqual({ ...b.capture, skipped: undefined }, { system_id: "S1", capture_datetime: G, rows_read: 1067, min_id: 1, max_id: 2000,
     lo: "2026-12-09T01:00:00.000000", hi: "2026-12-10T00:00:01.000000", skipped: undefined, rule_version: 1, in_range: 1060 });
   assert.deepStrictEqual(b.capture.skipped, { no_time: 4, row_type: 1, before_history: 2, outside_partitions: 0, continuation: 1, dump: 0, ignore: 0,
-    console: 0, spectrometer_dump: 1, gradient_unparsed: 1, prefilter_extra: 1 });
+    console: 0, spectrometer_dump: 1, gradient_unparsed: 1, prefilter_extra: 1, ewf: { "E|scu": 1, "F|scanner": 1 } });
   const tl = b.tallies.map((x) => `${x.local_day}|${x.metric_key}|${x.dim}|${x.n}`).sort();
   assert.deepStrictEqual(tl, ["2026-12-09|pmr.image||2", "2026-12-09|pmr.trace|I|recon|1000", "2026-12-09|pmr.trace|S|oc-scan-engine|50",
     "2026-12-10|pmr.trace|I|other|3"]);

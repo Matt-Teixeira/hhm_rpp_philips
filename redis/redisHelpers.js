@@ -55,6 +55,19 @@ async function updateRedisFileSize(sme, exec_path, file_path, file, run_log) {
   }
 }
 
+// Stores an exact byte offset under the same key updateRedisFileSize writes (`<system>.<file>`, a decimal string):
+// the Philips MRI logcurrent / STT readers acknowledge only the complete lines they read (Codex MRI-1-2 P3.1).
+async function setRedisFileSize(sme, file, size, run_log) {
+  const redisClient = await initRedis();
+  try {
+    await redisClient.set(`${sme}.${file}`, String(size));
+    await redisClient.quit();
+  } catch (error) {
+    await addLogEvent(E, run_log, "setRedisFileSize", cat, { sme, file }, error);
+    await redisClient.quit();
+  }
+}
+
 async function getRedisFileSize(sme, file, run_log) {
   try {
     const redisClient = await initRedis();
@@ -247,6 +260,7 @@ async function clear_file_dt_queue(run_log) {
 
 module.exports = {
   updateRedisFileSize,
+  setRedisFileSize,
   getCurrentFileSize,
   getRedisFileSize,
   passForProcessing,

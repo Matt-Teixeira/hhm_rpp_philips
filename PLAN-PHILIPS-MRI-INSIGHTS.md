@@ -503,8 +503,11 @@ As Philips CV's extract (CV §8.4, §10.4), changed where logcurrent is simpler 
 ### 9.3 Magnet sources
 
 - `philips_mri_rmmu_extract` / `philips_mri_stt_extract`: rows above an id watermark, content-hashed (fields per §7),
-  `INSERT … ON CONFLICT DO NOTHING`. No group bookkeeping: each capture repeats the file, so a row missed below the
-  watermark comes back with the next copy. The first run reads the whole history (≈ 1 M rows in total, §1.4).
+  `INSERT … ON CONFLICT DO NOTHING`. The first run reads the whole history (≈ 1 M rows in total, §1.4).
+  **Late commits (Codex MRI-1/2 P2-8):** the next copy of a record is not guaranteed (STT reads a byte delta, RMMU moves
+  by file name), so a row committed below the watermark after a later id must still be read: each run re-reads the
+  source rows captured since the last successful run minus one day (bounded, cheap: ≈ 1 M rows in all history),
+  content-hashed like the rest, so a replay adds only what is new.
 
 ### 9.4 Load and backfill (the alert processor reads logcurrent live)
 
@@ -519,3 +522,76 @@ As Philips CV's extract (CV §8.4, §10.4), changed where logcurrent is simpler 
 
 `--dry-run` on prod (read-only, rolled back) equals the independent SQL per system × metric × day for a sample
 of days; the second `--apply` adds 0; a failure mid-batch leaves nothing; review closed.
+
+### 9.6 Codex review round 1 (`REVIEW-MRI-1-2-CODEX.md`, 2 P1 / 13 P2 / 5 P3): what changed, 2026-12-28
+
+**Extract and verify (`insight/philips_mri/`):**
+- **P2-1 prefilter:** the mask deletes unpaired quote characters, which can rejoin a word, so both prefilters (SQL
+  `translate(message, '"“”«»', '') ILIKE ANY`, and JS) read the message without them. Event types are trimmed of
+  space / tab / CR / LF only, the same in SQL (`btrim`) and JS. Test: a quote at every position inside every needle.
+- **P2-2 suspension:** the `mpex_suspended` severity follows the row type, as every other rule (mapping and evidence
+  changed together). All 272 real suspension lines are F rows, so the counts don't change.
+- **P2-3 gradients:** the payload must be exactly 4 `<n> deg` (temps) or 3 `<n>%` (loads), else `gradient_unparsed`.
+  The bracket number is a channel index (`review1/out/01`: every line on 12-27 has that shape).
+- **P2-4 verify:**
+  - Every non-severity metric × dim is now verified. `RULES_SQL` is an independent raw-line wording of the rule order:
+    first match wins, so an E-type scan line counts as an error, not a scan.
+  - Every key on either side is compared.
+  - Severity is checked per capture group × event type × closed subsystem: source E / W / F rows = severity facts of
+    that type + the extract's skips (`captures.skipped.ewf`). A source row with two severity facts is a difference.
+  - Not verified, and reported as `unverified`: the family split within a subsystem.
+  - The facts range is pinned in verify, independently of the extract.
+- **P2-5:** dry run and verify exit 2 on any difference.
+- **P2-7:** each batch reads in one REPEATABLE READ snapshot.
+- **P2-8 late commits:**
+  - Reconcile starts at the earlier of 3 days ago and 1 day before the last successful `reconcile --apply`, which
+    is now recorded in job_state `philips_mri_reconcile`.
+  - `reconcile --from` is the manual historical repair.
+  - §9.3 gives the magnet reader the same replay.
+- **P2-9 planning:** linear, with no spread over a backlog. The regular path refuses an empty watermark: the backfill
+  (§9.4) sets it.
+- **P2-13 preflight:** `customer_visible` (false) is compared. Apply refuses schema 13 without the facts table.
+- **P3-3:** apply refuses a watermark with an empty captures table (013 rolled back and re-applied).
+- **P3-4:** CLI times need a zone and are sent as UTC.
+- **P2-6:** 013's STT CHECK now requires a value (`value_num IS NOT NULL AND value_num IN (0, 1)`), and the
+  rehearsal checks NULL and 0 against the database (37/37).
+
+**Parsers (hhm_rpp_philips jobs, §7):**
+- **P1-1 RMMU:** one shared loop (`jobs/Philips/MRI/rmmu_files.js`).
+  - Any operational failure (read, date helper, map, SQL build, insert, cache write) stops the loop, with the cache
+    left on the last stored file.
+  - Only confirmed bad input passes: an empty file, no record match, or every record undated. It gets a W note
+    `{file, reason, lines, matched, undated}`; replay = set the Redis key back.
+  - A headerless file is stored with NULL header fields (the columns are nullable).
+  - At most 50 files per capture.
+  - A missing cached name reads only later names (P3-2).
+  - Notes are fresh objects with counts and device times only (P2-12).
+- **P1-2 run-log text:**
+  - Row refs emit only validated fields: the MRI subsystem through the allow-list, the CV category through the
+    reviewed list, else "other".
+  - Errors go through `util/safe_error.js`: class, validated code, operation and stack frames, never the message.
+  - STT notes carry line length and number only.
+- **P2-10 monitor:**
+  - NULs are stripped before the anchor compare, and the anchor matches as literal text at its last occurrence.
+  - "Anchor missing" (exit 3) reads the whole file with a W note, where the old code jumped to the last line and left
+    a gap.
+  - The hard-coded 2023 search is gone.
+- **P3-1 logcurrent / STT:**
+  - The reader streams exactly `[cached offset, size at stat)` and keeps complete lines only.
+  - It stores the offset actually read (same Redis key and format).
+  - Split inserts run in one transaction.
+- **Not done:** file-generation detection (a file replaced by one of equal or larger size is still read from the old
+  offset). It needs a new Redis key shared with the old jobs, so it is a follow-up.
+
+**P3-5 (identifiers in public plans):** system ids (SMExxxxx) and model names stay; they are internal ids with no
+site, serial or address. Rule fixtures are synthetic.
+
+**Re-run on prod, read-only (`~/philips_mri_evidence/mri2/review1/dry/01_day_20261227.json`):**
+- capture day 2026-12-27: 528 groups;
+- cells: 781 compared, 0 differences (now including connectivity, hw, coil, physio, spectrometer);
+- severity: 1,454 group × type × subsystem cells, 0 differences;
+- unverified family split: 24,471 severity facts;
+- 211 s in all (extract 87 s, verify SQL 123 s).
+
+Synthetic edge rows on a local PG14 (`review1/pg/`): 21 cells and 7 severity cells, 0 differences; Codex's probes
+behave as specified.

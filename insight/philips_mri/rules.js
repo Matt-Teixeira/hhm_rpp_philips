@@ -72,7 +72,7 @@ const RULES = [
   ["vx_console", (r) => /^VXWORKS\(CONSOLE\)/.test(r.t), "console", () => []],
   // spectrometer task crash: one fact per dump, the dump lines are trace
   ["mpex_suspended", (r) => /^SUSPEND_MONITOR\(DUMP\): =+ Task \S+ \(<hex>\) is suspended/.test(r.t), "fatal",
-    (r) => [F("pmr.fatal", sevDim(r)), F("pmr.spectrometer", "task_suspended")]],
+    (r) => [...(EWF(r) ? [F(sev(r), sevDim(r))] : []), F("pmr.spectrometer", "task_suspended")]],
   ["mpex_dump", (r) => /^SUSPEND_MONITOR\(DUMP\)/.test(r.t), "trace", () => []],
   ["vx_exception", (r) => /^VXWORKS\(EXCEPTION\)/.test(r.t) && EWF(r), "error", (r) => [F(sev(r), sevDim(r)), F("pmr.spectrometer", "exception")]],
   // named hardware / physiology / coil facts (also counted as E/W/F when they are)
@@ -151,29 +151,46 @@ function close_dim(dim) {
   return `${close_sub(dim.split("|", 1)[0])}|other`;
 }
 
-// The maximum number after the first "]:" of a gradient line (hotspot max temps[n]: x deg ...; max loads[n]: x% ...),
-// from the raw line: the mask turned digits into '#'. null if none parses.
-function gradient_value(raw) {
+// A gradient line's maximum, from the raw line (the mask turned digits into '#'). The payload after the first "]:"
+// must be exactly the expected channels with their unit and nothing else (Codex MRI-1/2 P2-3): 4 temperatures
+// "<n> deg" (hotspot max temps[i]: ...) or 3 loads "<n>%" (max loads[i]: ...); [i] is a channel index, not a
+// count (review1/out/01: every line on 2026-12-27 has that shape). Anything else -> null (gradient_unparsed).
+const GRAD_SHAPE = Object.freeze({
+  "pmr.gradient_temp": /^\s*(-?\d+(?:\.\d+)?)\s*deg\s+(-?\d+(?:\.\d+)?)\s*deg\s+(-?\d+(?:\.\d+)?)\s*deg\s+(-?\d+(?:\.\d+)?)\s*deg\s*$/,
+  "pmr.gradient_load": /^\s*(-?\d+(?:\.\d+)?)\s*%\s*(-?\d+(?:\.\d+)?)\s*%\s*(-?\d+(?:\.\d+)?)\s*%\s*$/,
+});
+function gradient_value(raw, metric) {
+  const re = GRAD_SHAPE[metric];
   const s = String(raw == null ? "" : raw);
   const at = s.indexOf("]:");
-  if (at < 0) return null;
-  const nums = (s.slice(at + 2).match(/-?\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
-  return nums.length ? Math.max(...nums) : null;
+  if (!re || at < 0) return null;
+  const m = re.exec(s.slice(at + 2));
+  return m ? Math.max(...m.slice(1).map(Number)) : null;
 }
 
 // Prefilter (plan §9.1): an I / S row reaches classify() only if its message contains one of these words
 // (case-insensitive: SQL ILIKE). One word each, so a tab or double space in the raw line cannot hide it.
-// rules.test.js proves every rule that can emit a kept fact on an I / S row requires its word.
+// The mask joins letters in one way only: it deletes unpaired quote characters (mask.js SENSITIVE), so the
+// prefilter looks at the message with every QUOTES character deleted (SQL: translate(message, QUOTES, '')): a
+// superset of what the mask can join (Codex MRI-1/2 P2-1). Digits, GUIDs and 0x values become placeholders in
+// '<...>' or '#', which cannot join two letter runs. rules.test.js proves every rule that can keep a fact on an
+// I / S row requires its word, also with a quote inserted anywhere in it.
 const NEEDLES = Object.freeze(["changesstate", "produced", "hotspot", "loads", "suspended", "hardware", "fek", "warmed", "battery"]);
+const QUOTES = "\"\u201c\u201d\u00ab\u00bb"; // " “ ” « » : mask.js /["“”«»]/g
+const QUOTES_RE = new RegExp(`[${QUOTES}]`, "g");
 const SEVERE_TYPES = Object.freeze(["E", "W", "F"]);
-const passes_prefilter = (event_type, raw) => SEVERE_TYPES.includes(event_type)
-  || NEEDLES.some((w) => String(raw == null ? "" : raw).toLowerCase().includes(w));
+// event_type as SQL btrim(event_type, E' \t\r\n') gives it (ET_SQL); JS trim() would also strip other whitespace.
+const ET_SQL = (col = "event_type") => `btrim(${col}, E' \\t\\r\\n')`;
+const norm_et = (s) => String(s == null ? "" : s).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+const prefilter_text = (raw) => String(raw == null ? "" : raw).replace(QUOTES_RE, "").toLowerCase();
+const passes_prefilter = (event_type, raw) => SEVERE_TYPES.includes(norm_et(event_type))
+  || NEEDLES.some((w) => prefilter_text(raw).includes(w));
 
 // row: { event_type, subsystem, message } (raw, in memory). -> { rule, cat, facts: [{ metric, dim, value }] }
 // facts: the kept v1 facts (WATCH dropped), dims closed, gradient values parsed; a gradient line without a value
 // keeps no gradient fact (rule 'gradient_unparsed' is reported by the extract as a skip).
 function classify(row) {
-  const r = { et: String(row.event_type || "").trim(), sub: normSub(row.subsystem), g: "", t: mask(row.message) };
+  const r = { et: norm_et(row.event_type), sub: normSub(row.subsystem), g: "", t: mask(row.message) };
   r.fam = family(r.t);
   let hit = null;
   for (const [id, test, cat, facts] of RULES) if (test(r)) { hit = { rule: id, cat, raw: facts(r) }; break; }
@@ -183,7 +200,7 @@ function classify(row) {
     if (WATCH.has(f.metric)) continue;
     if (SEVERITY.has(f.metric)) { out.push({ metric: f.metric, dim: close_dim(f.dim), value: null }); continue; }
     if (GRADIENT.has(f.metric)) {
-      const v = gradient_value(row.message);
+      const v = gradient_value(row.message, f.metric);
       if (v === null) { unparsed = true; continue; }
       out.push({ metric: f.metric, dim: f.dim, value: v });
       continue;
@@ -210,6 +227,6 @@ function check_fact(f) {
 const trace_dim = (event_type, subsystem) => `${event_type}|${close_sub(normSub(subsystem))}`;
 
 module.exports = {
-  RULE_VERSION, REGISTRY, WATCH, TALLIED, SEVERITY, GRADIENT, DIMS, NEEDLES, SEVERE_TYPES, RULES,
-  normSub, family, close_sub, close_dim, gradient_value, passes_prefilter, classify, check_fact, trace_dim,
+  RULE_VERSION, REGISTRY, WATCH, TALLIED, SEVERITY, GRADIENT, DIMS, NEEDLES, QUOTES, SEVERE_TYPES, RULES,
+  normSub, family, close_sub, close_dim, gradient_value, passes_prefilter, prefilter_text, norm_et, ET_SQL, classify, check_fact, trace_dim,
 };

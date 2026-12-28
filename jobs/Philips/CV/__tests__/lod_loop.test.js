@@ -13,7 +13,13 @@ const at = (rel) => require.resolve(path.join(ROOT, rel));
 const state = {};
 const reset = () => Object.assign(state, { inserts: [], sizes: [], logs: [] });
 const stub = (rel, exports) => { require.cache[at(rel)] = { id: at(rel), filename: at(rel), loaded: true, exports }; };
-stub("utils/db/pg-pool.js", { any: async (q) => { if (/^insert into "log"\."philips_cv_eventlog"/i.test(String(q))) state.inserts.push(q); return []; } });
+stub("utils/db/pg-pool.js", { any: async (q) => {
+  if (/^insert into "log"\."philips_cv_eventlog"/i.test(String(q))) {
+    if (state.failInsert) throw Object.assign(new Error(`insert failed (test): "${SECRET}"`), { code: "22P02", query: q });
+    state.inserts.push(q);
+  }
+  return [];
+} });
 stub("redis/redisHelpers.js", {
   getRedisFileSize: async () => null,
   getCurrentFileSize: async () => 1000,
@@ -63,6 +69,17 @@ test("MRI-1b §7 (lod): a stored memo or description reaches the rows, never a r
   const ok = state.logs.find((l) => l.msg === "Successful Insert");
   assert.ok(ok && /"first_row":\{"host_date":"2026-11-25"/.test(ok.json), ok && ok.json);
   assert.ok(state.logs.every((l) => !l.json.includes(SECRET)), "a run-log note holds the memo");
+});
+
+test("Codex MRI-1-2 P1.2 (lod): a failed insert reaches the run log without its message", async () => {
+  const p = run_on([record("07:00:01")]);
+  state.failInsert = true;
+  await p;
+  state.failInsert = false;
+  const e = state.logs.find((l) => l.type === "ERROR");
+  assert.ok(e && /22P02 in phil_cv_lod_eventlog/.test(e.json), e && e.json);
+  assert.ok(state.logs.every((l) => !l.json.includes(SECRET)));
+  assert.deepStrictEqual(state.sizes, []);
 });
 
 test("review P2 (lod): every record rejected: no insert, the size is not acknowledged", async () => {

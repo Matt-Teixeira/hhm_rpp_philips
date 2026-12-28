@@ -22,9 +22,10 @@ const {
 } = require("../../../redis/redisHelpers");
 const generateDateTime = require("../../../processing/date_processing/generateDateTimes");
 const { gzip_n_save } = require("../../../util");
-const ref = require("../../../util/row_ref");
-// Run-log notes name a row, never carry its memo or description (util/row_ref.js).
-const row_ref = (r) => ref(r, ["host_date", "host_time", "category", "error_type", "technical_event_id", "subsystem_number"]);
+// Run-log notes name a row by validated fields, never its memo or description; errors without their message
+// (util/row_ref.js, util/safe_error.js).
+const { cv_event_ref: row_ref } = require("../../../util/row_ref");
+const safe_error = require("../../../util/safe_error");
 const { dt_now } = require("../../../util/dates");
 // CV-1b (plan §7.2): read as Latin-1, separator restored, PHI masked before matching
 const { read_lines, parse_line, safe_head } = require("./decode");
@@ -297,8 +298,9 @@ async function phil_cv_lod_eventlog(
     //await update_file_mod_dt(file_metadata);
     await push_file_dt_queue(run_log, file_metadata);
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "phil_cv_lod_eventlog", cat, note, error);
+    const safe = safe_error(error, "phil_cv_lod_eventlog");
+    console.log(safe.stack);
+    await addLogEvent(E, run_log, "phil_cv_lod_eventlog", cat, note, safe);
   }
 }
 

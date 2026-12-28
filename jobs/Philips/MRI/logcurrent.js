@@ -11,11 +11,10 @@ const {
   pg_column_sets: pg_cs
 } = require("../../../utils/db/sql/pg-helpers_hhm");
 
-const ref = require("../../../util/row_ref");
-
-// Run-log notes name a row, never carry its text (util/row_ref.js).
-const REF_KEYS = ["host_date", "host_time", "row_type", "event_type", "subsystem"];
-const row_ref = (r) => ref(r, REF_KEYS);
+// Run-log notes name a row by validated fields, never its text; errors without their message (util/row_ref.js,
+// util/safe_error.js).
+const { mri_log_ref: row_ref } = require("../../../util/row_ref");
+const safe_error = require("../../../util/safe_error");
 
 async function phil_mri_logcurrent(file_config, System, capture_datetime) {
   const parsers = file_config.parsers;
@@ -154,28 +153,20 @@ async function phil_mri_logcurrent(file_config, System, capture_datetime) {
     // console.log(mappedData[mappedData.length - 1]);
     // console.log(mappedData.length);
 
-    if (mappedData.length > 1_000_000) {
-      // Cut array in half
-      const mappedData_2 = mappedData.splice(
-        0,
-        Math.floor(mappedData.length / 2)
-      );
-
-      const query = pgp.helpers.insert(
-        mappedData_2,
-        pg_cs.log.philips.logcurrent
-      );
-
-      await db.any(query);
-    }
-
     // ** End Parse
 
     // ** Begin Persist
 
-    const query = pgp.helpers.insert(mappedData, pg_cs.log.philips.logcurrent);
-
-    await db.any(query);
+    // A large delta goes in two statements, both in ONE transaction (Codex MRI-1-2 P3.1): if the second failed after
+    // the first committed, the retry of the same byte range would store the first half again under new ids.
+    const halves =
+      mappedData.length > 1_000_000
+        ? [mappedData.slice(0, Math.floor(mappedData.length / 2)), mappedData.slice(Math.floor(mappedData.length / 2))]
+        : [mappedData];
+    const queries = halves.map((rows) => pgp.helpers.insert(rows, pg_cs.log.philips.logcurrent));
+    await db.tx(async (t) => {
+      for (const q of queries) await t.none(q);
+    });
 
     // ** End Persist
 
@@ -206,14 +197,15 @@ async function phil_mri_logcurrent(file_config, System, capture_datetime) {
 
     await db.any(upsert_str);
   } catch (error) {
-    console.log(error);
+    const safe = safe_error(error, "phil_mri_logcurrent");
+    console.log(safe.stack);
     await System.addLogEvent(
       System.E,
       System.run_log,
       "phil_mri_logcurrent",
       System.cat,
       note,
-      error
+      safe
     );
   }
 }

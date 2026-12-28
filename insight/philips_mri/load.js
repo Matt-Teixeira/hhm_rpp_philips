@@ -15,10 +15,11 @@
 // ROWS_SQL (the prefiltered rows: E / W / F, and I / S rows containing a rules.NEEDLES word). Writes only as
 // insight_writer. The dry run uses the same path with an in-memory store, read-only.
 const { pgp } = require("../db");
-const { RULE_VERSION, REGISTRY, NEEDLES, SEVERE_TYPES } = require("./rules");
+const { RULE_VERSION, REGISTRY, NEEDLES, QUOTES, SEVERE_TYPES, ET_SQL } = require("./rules");
 const { build_group, new_skipped, HISTORY_START, PART_END } = require("./extract");
 
 const JOB = "philips_mri_extract";
+const RECONCILE_JOB = "philips_mri_reconcile"; // job_state row: when the last reconcile --apply ran (P2-8)
 const LOCK_KEY = "insight_philips_mri";
 const MIN_SCHEMA_VERSION = 13;
 const BATCH_ROWS = 400000;
@@ -32,6 +33,8 @@ const T = (d, t) => `to_char(${d} + ${t}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`; // ROW
 const IN_RANGE = `row_type = 'D' AND host_date IS NOT NULL AND host_time IS NOT NULL
                   AND host_date >= '${HISTORY_START}'::date AND host_date < '${PART_END}'::date`;
 const LIKES = NEEDLES.map((w) => `%${w}%`);
+if (/'/.test(QUOTES)) throw new Error("pmr: QUOTES must not hold a single quote");
+const ET = ET_SQL();
 
 // ---------------------------------------------------------------- SQL
 const LIST_SQL = `
@@ -49,24 +52,24 @@ const TOTALS_SQL = `
   FROM unnest($1::text[], $2::timestamptz[]) AS k(system_id, g)
   LEFT JOIN ${SRC} e ON e.system_id = k.system_id AND e.capture_datetime = k.g
   GROUP BY k.system_id, k.g`;
-// Reconcile (§9.2): the groups of the last $1 capture days.
+// Reconcile (§9.2): the groups captured since $1.
 const RECENT_GROUPS_SQL = `
   SELECT system_id, ${G("capture_datetime")} AS g, count(*)::int AS n, max(id)::text AS max_id, min(id)::text AS min_id
-  FROM ${SRC} WHERE capture_datetime >= now() - make_interval(days => $1) AND ($2::text IS NULL OR system_id = $2)
+  FROM ${SRC} WHERE capture_datetime >= $1::timestamptz AND ($2::text IS NULL OR system_id = $2)
   GROUP BY system_id, capture_datetime`;
 const AGG_SQL = `
   SELECT CASE WHEN host_date IS NULL OR host_time IS NULL THEN NULL ELSE host_date::text END AS day,
-         coalesce(trim(event_type), '') AS event_type, coalesce(subsystem, '') AS subsystem, coalesce(row_type, '') AS row_type,
+         coalesce(${ET}, '') AS event_type, coalesce(subsystem, '') AS subsystem, coalesce(row_type, '') AS row_type,
          count(*)::int AS n, min(id)::text AS min_id, max(id)::text AS max_id,
          to_char(min(host_date + host_time), 'YYYY-MM-DD"T"HH24:MI:SS.US') AS lo,
          to_char(max(host_date + host_time), 'YYYY-MM-DD"T"HH24:MI:SS.US') AS hi
   FROM ${SRC} WHERE system_id = $1 AND capture_datetime = $2::timestamptz
   GROUP BY 1, 2, 3, 4`;
 const ROWS_SQL = `
-  SELECT id::text AS id, ${T("host_date", "host_time")} AS t, trim(event_type) AS event_type, subsystem, message
+  SELECT id::text AS id, ${T("host_date", "host_time")} AS t, ${ET} AS event_type, subsystem, message
   FROM ${SRC}
   WHERE system_id = $1 AND capture_datetime = $2::timestamptz AND ${IN_RANGE}
-    AND (trim(event_type) = ANY($3::text[]) OR message ILIKE ANY($4::text[]))`;
+    AND (${ET} = ANY($3::text[]) OR translate(message, '${QUOTES}', '') ILIKE ANY($4::text[]))`;
 
 // ---------------------------------------------------------------- pure helpers
 const gkey = (system_id, g) => `${system_id}|${g}`;
@@ -91,12 +94,13 @@ function plan_batches(listed, totals, stored, watermark, { batch_rows = BATCH_RO
     const groups = [];
     let rows = 0;
     while (i < cands.length && (groups.length === 0 || rows + cands[i].n <= batch_rows)) { rows += cands[i].n; groups.push(cands[i++]); }
-    const rest = cands.slice(i);
-    const wm = rest.length ? Math.min(...rest.map((c) => c.min_id)) - 1 : top;
+    // cands are sorted by min_id: the lowest unread id is the next candidate's (Codex P2-9: no copy, no spread)
+    const wm = i < cands.length ? cands[i].min_id - 1 : top;
     batches.push({ groups, rows, watermark: Math.max(watermark, wm) });
   }
-  const left = cands.slice(i);
-  return { batches, candidates: cands.length, unchanged, top, left_groups: left.length, left_rows: left.reduce((s, c) => s + c.n, 0) };
+  let left_rows = 0;
+  for (let j = i; j < cands.length; j++) left_rows += cands[j].n;
+  return { batches, candidates: cands.length, unchanged, top, left_groups: cands.length - i, left_rows };
 }
 
 function final_watermark(plan, W, last_batch_watermark, { system = null, override = false } = {}) {
@@ -168,7 +172,7 @@ async function process_batch(conn, store, groups, { stats, log = () => {} }) {
     stats.groups++; stats.rows += b.capture.rows_read; stats.in_range += b.capture.in_range;
     stats.facts_inserted += w.inserted; stats.facts_existing += w.existing; stats.tallies += b.tallies.length;
     if (grp.reread) stats.reread++;
-    for (const [k, v] of Object.entries(b.capture.skipped)) stats.skipped[k] += v;
+    for (const [k, v] of Object.entries(b.capture.skipped)) if (typeof v === "number") stats.skipped[k] += v;
   }
   log(`  batch: ${groups.length} groups, ${stats.rows} rows so far, ${stats.facts_inserted} facts`);
 }
@@ -176,11 +180,12 @@ async function process_batch(conn, store, groups, { stats, log = () => {} }) {
 const new_stats = (mode) => ({ mode, groups: 0, reread: 0, rows: 0, in_range: 0, batches: 0, facts_inserted: 0, facts_existing: 0, tallies: 0, skipped: new_skipped() });
 
 // ---------------------------------------------------------------- preflight, catalog, job
+// Every pmr.* metric is internal (plan §8.3): customer_visible is compared too (Codex P2-13).
 async function catalog_diff(c) {
-  const have = await c.any(`SELECT metric_key, category, value_kind, unit, model_specific, rule_version FROM insight.metric_catalog
+  const have = await c.any(`SELECT metric_key, category, value_kind, unit, model_specific, customer_visible, rule_version FROM insight.metric_catalog
                             WHERE left(metric_key, 4) = 'pmr.' ORDER BY 1`);
-  const want = REGISTRY.map((r) => `${r.key}|${r.category}|${r.value_kind}|${r.unit}|${r.model_specific}|${r.version}`).sort();
-  const got = have.map((r) => `${r.metric_key}|${r.category}|${r.value_kind}|${r.unit}|${r.model_specific}|${r.rule_version}`).sort();
+  const want = REGISTRY.map((r) => `${r.key}|${r.category}|${r.value_kind}|${r.unit}|${r.model_specific}|false|${r.version}`).sort();
+  const got = have.map((r) => `${r.metric_key}|${r.category}|${r.value_kind}|${r.unit}|${r.model_specific}|${r.customer_visible}|${r.rule_version}`).sort();
   return { ok: JSON.stringify(want) === JSON.stringify(got), missing: want.filter((x) => !got.includes(x)), extra: got.filter((x) => !want.includes(x)) };
 }
 
@@ -194,7 +199,14 @@ async function preflight(c, { mode }) {
     if (who.u !== process.env.INSIGHT_PG_USER || who.su) throw new Error(`refusing: connected as ${who.u}, expected the limited ${process.env.INSIGHT_PG_USER}`);
     const v = await c.one("SELECT coalesce(max(version), 0) AS v FROM insight.schema_migrations");
     if (v.v < MIN_SCHEMA_VERSION) throw new Error(`insight schema version ${v.v} < ${MIN_SCHEMA_VERSION}: apply migration 013 first`);
+    if (!who.has_013) throw new Error(`refusing: schema version ${v.v} but insight.philips_mri_facts is missing`);
     out.schema_version = v.v;
+    // a watermark with no captures row: 013 was rolled back and re-applied under an old job_state (Codex P3-3)
+    const st = await c.one(`SELECT (SELECT watermark_id FROM insight.job_state WHERE job_name = $1)::text AS w,
+                                   EXISTS (SELECT 1 FROM insight.philips_mri_captures) AS any_capture`, [JOB]);
+    if (st.w !== null && Number(st.w) > 0 && !st.any_capture) {
+      throw new Error(`refusing: job_state ${JOB} has watermark ${st.w} but philips_mri_captures is empty (013 rolled back?): reset the job row first (plan §9.2)`);
+    }
   }
   if (who.has_013) {
     const cat = await catalog_diff(c);
@@ -204,15 +216,17 @@ async function preflight(c, { mode }) {
   return out;
 }
 
-async function read_job(c) { return c.oneOrNone("SELECT watermark_id::text AS watermark_id, last_run_stats FROM insight.job_state WHERE job_name = $1", [JOB]); }
+async function read_job(c, job = JOB) {
+  return c.oneOrNone("SELECT watermark_id::text AS watermark_id, last_run_stats, last_run_started_at, last_run_status FROM insight.job_state WHERE job_name = $1", [job]);
+}
 
-async function write_job(c, { watermark_id, run_id, started_at, status, stats }) {
+async function write_job(c, { watermark_id, run_id, started_at, status, stats, job = JOB }) {
   await c.none(`INSERT INTO insight.job_state (job_name, watermark_id, last_run_id, last_run_started_at, last_run_finished_at, last_run_status, last_run_stats, updated_at)
                 VALUES ($1, $2, $3, $4, now(), $5, $6::jsonb, now())
                 ON CONFLICT (job_name) DO UPDATE SET watermark_id = EXCLUDED.watermark_id, last_run_id = EXCLUDED.last_run_id,
                   last_run_started_at = EXCLUDED.last_run_started_at, last_run_finished_at = now(), last_run_status = EXCLUDED.last_run_status,
                   last_run_stats = EXCLUDED.last_run_stats, updated_at = now()`,
-  [JOB, watermark_id, run_id, started_at, status, JSON.stringify(stats)]);
+  [job, watermark_id, run_id, started_at, status, JSON.stringify(stats)]);
 }
 
 async function totals_of(c, listed) {
@@ -231,9 +245,16 @@ async function with_lock(db, fn) {
 // ---------------------------------------------------------------- apply
 // Lock-free core (the caller holds the lock). groups_override (reconcile): re-read exactly these groups; the
 // watermark doesn't move. stats.error is the masked message only.
+// A batch reads its groups in one snapshot, so a chunk committed between AGG_SQL and ROWS_SQL can't give a group two
+// views (Codex P2-7). One writer (the advisory lock), so REPEATABLE READ raises no serialization failure here.
+const rr_tx = { mode: new pgp.txMode.TransactionMode({ tiLevel: pgp.txMode.isolationLevel.repeatableRead }) };
+
 async function extract_step(conn, { run_id, started_at = new Date(), system = null, max_batches = null, log = () => {}, groups_override = null, safe_message = (e) => String(e && e.message) }) {
   const job = await read_job(conn);
   const W = job ? Number(job.watermark_id) : 0;
+  // From an empty watermark a run would list, count and plan the whole history first (Codex P2-9): the throttled
+  // backfill (plan §9.4) sets the starting watermark; until then the regular path refuses.
+  if (!groups_override && !W) throw new Error(`refusing: no watermark for ${JOB}; the backfill (plan §9.4) sets it first`);
   const stats = new_stats("apply");
   let plan;
   if (groups_override) {
@@ -251,7 +272,7 @@ async function extract_step(conn, { run_id, started_at = new Date(), system = nu
   try {
     for (const b of plan.batches) {
       const next = JSON.parse(JSON.stringify(stats));
-      await conn.tx(async (t) => {
+      await conn.tx(rr_tx, async (t) => {
         await process_batch(t, db_store(t), b.groups, { stats: next, log });
         next.batches++;
         await write_job(t, { watermark_id: b.watermark, run_id, started_at, status: "ok", stats: next });
@@ -269,10 +290,21 @@ async function extract_step(conn, { run_id, started_at = new Date(), system = nu
   return { watermark_before: W, watermark, stats, behind_groups: plan.left_groups, behind_rows: plan.left_rows };
 }
 
-// Reconcile (§9.2): groups of the last `days` capture days whose source (rows, max id) differs from their
-// captures row, or that have none below the watermark. Read-only; apply re-reads them through extract_step.
-async function reconcile_plan(c, { days = 3, system = null } = {}) {
-  const src = await c.any(RECENT_GROUPS_SQL, [days, system]);
+// Reconcile (§9.2): groups captured since `since` whose source (rows, max id) differs from their captures row, or
+// that have none below the watermark. Read-only; apply re-reads them through extract_step.
+// since (Codex P2-8): `from` when given (a manual historical repair), else the earlier of now - days and one day
+// before the last successful reconcile --apply, so a gap between reconciles never ages a late commit out.
+function reconcile_since(now, days, last_ok_started_at, from = null) {
+  if (from) return new Date(from).toISOString();
+  const base = now.getTime() - days * 864e5;
+  const last = last_ok_started_at ? new Date(last_ok_started_at).getTime() - 864e5 : base;
+  return new Date(Math.min(base, last)).toISOString();
+}
+
+async function reconcile_plan(c, { days = 3, system = null, from = null, now = new Date() } = {}) {
+  const rj = await read_job(c, RECONCILE_JOB);
+  const since = reconcile_since(now, days, rj && rj.last_run_status === "ok" ? rj.last_run_started_at : null, from);
+  const src = await c.any(RECENT_GROUPS_SQL, [since, system]);
   const job = await read_job(c);
   const W = job ? Number(job.watermark_id) : 0;
   const stored = await db_store(c).stored(src.map((x) => ({ system_id: x.system_id, g: x.g })));
@@ -283,7 +315,7 @@ async function reconcile_plan(c, { days = 3, system = null } = {}) {
     if (!e && Number(s.min_id) > W) continue; // not reached yet: the regular path takes it
     out.push({ system_id: s.system_id, g: s.g, min_id: s.min_id, source_rows: s.n, stored_rows: e ? Number(e.rows_read) : null });
   }
-  return { watermark: W, groups: src.length, differ: out };
+  return { since, watermark: W, groups: src.length, differ: out };
 }
 
 // ---------------------------------------------------------------- dry run
@@ -307,7 +339,7 @@ async function run_dry(c, { from, to, system = null, log = () => {} }) {
 }
 
 module.exports = {
-  extract_step, reconcile_plan, run_dry, process_batch, plan_batches, final_watermark, preflight, catalog_diff, read_job, write_job,
+  extract_step, reconcile_plan, reconcile_since, run_dry, rr_tx, RECONCILE_JOB, process_batch, plan_batches, final_watermark, preflight, catalog_diff, read_job, write_job,
   db_store, mem_store, new_stats, with_lock, gkey, read_group, totals_of,
   JOB, LOCK_KEY, BATCH_ROWS, MIN_SCHEMA_VERSION, LIST_SQL, LIST_RANGE_SQL, TOTALS_SQL, RECENT_GROUPS_SQL, AGG_SQL, ROWS_SQL, FACT_CS, TALLY_CS,
 };

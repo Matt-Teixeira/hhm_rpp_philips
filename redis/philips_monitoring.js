@@ -60,10 +60,11 @@ async function update_redis_last_file(sme, file, rmmu_file_type, run_log) {
     const setKey = `${sme}.${rmmu_file_type}`;
     await redisClient.set(setKey, file);
     await redisClient.quit();
-    return;
+    return true;
   } catch (error) {
     await addLogEvent(E, run_log, "update_redis_last_file", cat, note, error);
     await redisClient.quit();
+    return false; // the RMMU loop stops on a failed cache write (PLAN-PHILIPS-MRI-INSIGHTS.md §7)
   }
 }
 

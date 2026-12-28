@@ -131,12 +131,15 @@ async archive_file(complete_file_path) {
       note,
       null
     );
+    // -> true once the name is stored; false on a failure (logged). Callers that ignore it behave as before.
     try {
-      await update_redis_last_file(
-        this.sme,
-        file,
-        rmmu_file_type,
-        this.run_log
+      return (
+        (await update_redis_last_file(
+          this.sme,
+          file,
+          rmmu_file_type,
+          this.run_log
+        )) === true
       );
     } catch (error) {
       await this.addLogEvent(
@@ -147,6 +150,7 @@ async archive_file(complete_file_path) {
         note,
         error
       );
+      return false;
     }
   }
 

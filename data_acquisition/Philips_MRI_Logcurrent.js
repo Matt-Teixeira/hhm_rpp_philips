@@ -5,8 +5,8 @@ const {
   getRedisFileSize,
   getCurrentFileSize,
   updateRedisFileSize,
+  setRedisFileSize,
 } = require("../redis/redisHelpers");
-const execTail = require("../read/exec-tail");
 const execLastMod = require("../read/exec-file_last_mod");
 const execFileLineRange = require("../read/exec-line_range");
 const util = require("node:util");
@@ -30,6 +30,10 @@ class PHILIPS_MRI_LOGCURRENT extends System {
   delta;
   file_data_type;
   file_data;
+  // The byte offset after the last complete line read this capture (Codex MRI-1-2 P3.1). updateRedisFileSize()
+  // stores it, not a fresh stat: bytes appended while the capture runs, and a line still being written, are read
+  // next time instead of being acknowledged unread.
+  read_upto = null;
 
   async getRedisFileSize() {
     let note = {
@@ -167,6 +171,11 @@ class PHILIPS_MRI_LOGCURRENT extends System {
       file: this.file_config.file_name,
     };
     try {
+      if (Number.isFinite(this.read_upto)) {
+        // the same key and meaning as before (bytes of the file already parsed), now the exact offset read
+        await setRedisFileSize(this.sme, this.file_config.file_name, this.read_upto, this.run_log);
+        return;
+      }
       await updateRedisFileSize(
         this.sme,
         this.updateSizePath,
@@ -242,11 +251,7 @@ class PHILIPS_MRI_LOGCURRENT extends System {
           null
         );
       }
-      this.file_data = readline.createInterface({
-        input: fs.createReadStream(this.complete_file_path),
-        crlfDelay: Infinity,
-      });
-
+      await this.readRange(0, this.current_file_size, note);
       return;
     } catch (error) {
       console.log(error);
@@ -291,15 +296,46 @@ class PHILIPS_MRI_LOGCURRENT extends System {
       return;
     }
 
-    const tailDelta = await execTail(
-      this.tailPath,
-      this.delta,
-      this.complete_file_path
-    );
-
-    // Place file data back into a format in which it can be read line by line. In this case, an array
-    this.file_data = tailDelta.toString().split(/(?:\r\n|\r|\n)/g);
+    // Exactly the bytes after the last read (was `tail -c <delta>`: the LAST delta bytes at read time, so bytes
+    // appended between the size check and the read were skipped).
+    await this.readRange(this.prev_file_size, this.current_file_size, note);
     return;
+  }
+
+  // Streams [start, end) of the file and yields its complete lines (a full read can be 200+ MB a day: no whole-file
+  // buffer). file_data is an async iterable (the jobs read it with `for await`); read_upto is set when it ends, to the
+  // offset after the last newline, so a line still being written is read next time. No complete line: read_upto
+  // stays null and nothing is acknowledged. Lines split as before: CRLF, LF or a bare CR.
+  async readRange(start, end, note) {
+    this.file_data = null;
+    this.read_upto = null;
+    if (!(end > start)) return;
+    const self = this;
+    this.file_data = (async function* () {
+      const stream = fs.createReadStream(self.complete_file_path, { start, end: end - 1 });
+      let carry = Buffer.alloc(0);
+      let consumed = 0; // bytes up to and including the last newline yielded
+      let total = 0;
+      for await (const chunk of stream) {
+        total += chunk.length;
+        const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+        let from = 0;
+        let nl;
+        while ((nl = buf.indexOf(0x0a, from)) >= 0) {
+          let line = buf.subarray(from, nl);
+          if (line.length && line[line.length - 1] === 0x0d) line = line.subarray(0, line.length - 1);
+          for (const part of line.toString().split("\r")) yield part;
+          consumed += nl + 1 - from;
+          from = nl + 1;
+        }
+        carry = Buffer.from(buf.subarray(from));
+      }
+      if (consumed > 0) self.read_upto = start + consumed;
+      else {
+        await self.addLogEvent(self.I, self.run_log, "PHILIPS_MRI_LOGCURRENT: readRange", self.det,
+          { job_id: self.job_id, sme: self.sme, file: self.file_config.file_name, bytes: total, message: "No complete line yet" }, null);
+      }
+    })();
   }
 }
 

@@ -10,6 +10,17 @@ const {
 } = require("../../../utils/db/sql/pg-helpers_hhm");
 
 const { dt_now } = require("../../../util/dates");
+const safe_error = require("../../../util/safe_error");
+
+// Run-log notes never carry a line or its raw groups (PLAN-PHILIPS-MRI-INSIGHTS.md §7; Codex MRI-1-2 P1.2): a
+// rejected line can be anything. A note names a row by validated fields only.
+const shaped = (v, re) => (typeof v === "string" && re.test(v) ? v : null);
+const stt_ref = (g) =>
+  g && {
+    host_date: shaped(g.host_date, /^\d{2}-[A-Z]{3}-\d{4}$/),
+    host_time: shaped(g.host_time, /^\d{1,2}:\d{2}:\d{2}\.\d{1,4}$/),
+    header_2: shaped(g.header_2, /^[A-Za-z0-9_]{1,40}$/) || "?"
+  };
 
 async function stt_parser(file_config, System) {
   const capture_datetime = dt_now();
@@ -55,7 +66,7 @@ async function stt_parser(file_config, System) {
             job_id: System.job_id,
             sme: System.sme,
             file: file_config,
-            line,
+            line_length: line.length,
             line_number,
             message: "NO MATCH FOUND"
           };
@@ -94,8 +105,8 @@ async function stt_parser(file_config, System) {
             job_id: System.job_id,
             sme: System.sme,
             file: file_config,
-            line,
-            match_group: matches.groups,
+            line_number: line_number - 1,
+            match_group: stt_ref(matches.groups),
             message: "date_time object null"
           };
           await System.addLogEvent(
@@ -157,14 +168,18 @@ async function stt_parser(file_config, System) {
 
     // ** Begin Persist **
 
-    const query = pgp.helpers.insert(mappedData, pg_cs.log.philips.stt_magnet);
-    const query_2 = pgp.helpers.insert(
-      mag_stt_magnet_data,
-      pg_cs.mag.philips.mag_stt_magnet
-    );
-
-    await db.any(query);
-    await db.any(query_2);
+    // Both tables in one transaction (Codex MRI-1-2 P3.1): a failure stores neither, so the retry of the same
+    // byte range cannot store the log rows twice. An empty set is skipped (pg-promise refuses an empty insert).
+    if (mappedData.length) {
+      const query = pgp.helpers.insert(mappedData, pg_cs.log.philips.stt_magnet);
+      const query_2 = mag_stt_magnet_data.length
+        ? pgp.helpers.insert(mag_stt_magnet_data, pg_cs.mag.philips.mag_stt_magnet)
+        : null;
+      await db.tx(async (t) => {
+        await t.none(query);
+        if (query_2) await t.none(query_2);
+      });
+    }
 
     // ** End Persist **
 
@@ -172,14 +187,15 @@ async function stt_parser(file_config, System) {
 
     await System.updateRedisFileSize();
   } catch (error) {
-    console.log(error);
+    const safe = safe_error(error, "stt_parser");
+    console.log(safe.stack);
     await System.addLogEvent(
       System.E,
       System.run_log,
       "phil_mri_logcurrent",
       System.cat,
       note,
-      error
+      safe
     );
   }
 }

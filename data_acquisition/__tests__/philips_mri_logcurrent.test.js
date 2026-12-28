@@ -1,6 +1,7 @@
 "use strict";
 // PLAN-PHILIPS-MRI-INSIGHTS.md §7 (MRI-1b): after a rotation (the file shrank) the whole new file is read, and
-// only that. Redis, the logger base class and the tail helper are stubbed; tail -c semantics are reproduced in JS.
+// only that; Codex MRI-1-2 P3.1: a delta is exactly the bytes [cached offset, size at stat), complete lines only, and
+// the offset read is what is stored. Redis and the logger base class are stubbed.
 const test = require("node:test");
 const assert = require("assert");
 const fs = require("fs");
@@ -17,15 +18,10 @@ class FakeSystem {
   async addLogEvent() {}
 }
 stub("data_acquisition/System.js", FakeSystem);
-stub("redis/redisHelpers.js", { getRedisFileSize: async () => null, getCurrentFileSize: async () => null, updateRedisFileSize: async () => {} });
-// tail -c<N> file: N negative or unsigned = the last |N| bytes (the whole file if it is shorter)
-let tail_calls = 0;
-stub("read/exec-tail.js", async (exec_path, delta, file_path) => {
-  tail_calls++;
-  const buf = fs.readFileSync(file_path);
-  const n = Math.abs(Number(delta));
-  return buf.subarray(Math.max(0, buf.length - n));
-});
+const stored = [];
+let restat = 0;
+stub("redis/redisHelpers.js", { getRedisFileSize: async () => null, getCurrentFileSize: async () => null,
+  updateRedisFileSize: async () => { restat++; }, setRedisFileSize: async (sme, file, size) => { stored.push(size); } });
 stub("read/exec-file_last_mod.js", async () => "2026-12-28T00:00:00Z");
 stub("read/exec-line_range.js", async () => null);
 
@@ -43,10 +39,9 @@ test("rotation: a new file larger than half the old one is read whole (was: only
   s.current_file_size = size;
   s.getFileSizeDelta();
   assert.ok(s.delta < 0);
-  tail_calls = 0;
   await s.getFileData();
   const got = await lines(s.file_data);
-  assert.strictEqual(tail_calls, 0, "no delta read after a rotation");
+  assert.strictEqual(s.read_upto, size, "the whole new file, not its last |delta| bytes");
   assert.strictEqual(got.length, 60);
   assert.match(got[0], /line 0$/);
 });
@@ -59,10 +54,10 @@ test("growth: only the delta is read", async () => {
   s.prev_file_size = size - Buffer.byteLength(last2);
   s.current_file_size = size;
   s.getFileSizeDelta();
-  tail_calls = 0;
   await s.getFileData();
-  assert.strictEqual(tail_calls, 1);
-  assert.deepStrictEqual(s.file_data.filter((l) => l !== ""), ["2026-12-28 00:58:00.00 D I RECON 0x1 0x2 line 58", "2026-12-28 00:59:00.00 D I RECON 0x1 0x2 line 59"]);
+  const got = await lines(s.file_data);
+  assert.strictEqual(s.read_upto, size);
+  assert.deepStrictEqual(got, ["2026-12-28 00:58:00.00 D I RECON 0x1 0x2 line 58", "2026-12-28 00:59:00.00 D I RECON 0x1 0x2 line 59"]);
 });
 
 test("first read (no cached size): the whole file, no delta read", async () => {
@@ -71,8 +66,62 @@ test("first read (no cached size): the whole file, no delta read", async () => {
   s.prev_file_size = null;
   s.current_file_size = Buffer.byteLength(NEW);
   s.getFileSizeDelta();
-  tail_calls = 0;
   await s.getFileData();
-  assert.strictEqual(tail_calls, 0);
+  assert.strictEqual(s.read_upto, null, "set only once the stream is read");
   assert.strictEqual((await lines(s.file_data)).length, 60);
+  assert.strictEqual(s.read_upto, Buffer.byteLength(NEW));
+});
+
+test("bytes appended after the size check are not read, and the offset stored is the one read (not a re-stat)", async () => {
+  const file = path.join(dir, "logcurrent.log");
+  fs.writeFileSync(file, NEW);
+  const s = make();
+  const size = Buffer.byteLength(NEW);
+  const last2 = NEW.split("\n").slice(-3).join("\n");
+  s.prev_file_size = size - Buffer.byteLength(last2);
+  s.current_file_size = size;
+  s.getFileSizeDelta();
+  fs.appendFileSync(file, "2026-12-28 01:00:00.00 D I RECON 0x1 0x2 appended later\n"); // after the stat
+  await s.getFileData();
+  assert.deepStrictEqual((await lines(s.file_data)).map((l) => l.slice(-7)), ["line 58", "line 59"], "the newest bytes, not the old tail");
+  stored.length = 0; restat = 0;
+  await s.updateRedisFileSize();
+  assert.deepStrictEqual([stored, restat], [[size], 0]);
+});
+
+test("a line still being written is left for the next capture; no complete line acknowledges nothing", async () => {
+  const file = path.join(dir, "logcurrent.log");
+  const partial = "2026-12-28 01:01:00.00 D I RE";
+  fs.writeFileSync(file, NEW + partial);
+  const s = make();
+  const size = Buffer.byteLength(NEW);
+  s.prev_file_size = size - Buffer.byteLength(NEW.split("\n").slice(-2).join("\n"));
+  s.current_file_size = size + partial.length;
+  s.getFileSizeDelta();
+  await s.getFileData();
+  const got = await lines(s.file_data);
+  assert.strictEqual(s.read_upto, size);
+  assert.ok(!got.some((l) => l.startsWith(partial)));
+  const t = make();
+  t.prev_file_size = size; t.current_file_size = size + partial.length; t.getFileSizeDelta();
+  await t.getFileData();
+  assert.deepStrictEqual(await lines(t.file_data), []);
+  assert.strictEqual(t.read_upto, null, "no complete line: nothing acknowledged");
+});
+
+test("lines split as before (CRLF, LF, bare CR); a large file streams in chunks with exact offsets", async () => {
+  const file = path.join(dir, "logcurrent.log");
+  fs.writeFileSync(file, "a\r\nb\rc\nd\n");
+  const s = make();
+  s.prev_file_size = 0; s.current_file_size = 9; s.getFileSizeDelta();
+  await s.getFileData();
+  assert.deepStrictEqual(await lines(s.file_data), ["a", "b", "c", "d"]);
+  assert.strictEqual(s.read_upto, 9);
+  const big = Array.from({ length: 30000 }, (_, i) => `2026-12-28 00:00:00.00 D I RECON 0x1 0x2 row ${i}`).join("\n") + "\npartial";
+  fs.writeFileSync(file, big);
+  const u = make();
+  u.prev_file_size = 0; u.current_file_size = Buffer.byteLength(big); u.getFileSizeDelta();
+  await u.getFileData();
+  const got = await lines(u.file_data);
+  assert.deepStrictEqual([got.length, got[29999].slice(-9), u.read_upto], [30000, "row 29999", Buffer.byteLength(big) - "partial".length]);
 });

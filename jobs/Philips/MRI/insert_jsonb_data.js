@@ -77,8 +77,8 @@ async function phil_mri_monitor(System, directory) {
           last_line
         );
 
-        // consider removing. file_data will be null if no match for last line. Reset redis last line to file's
-        // current last line to prevent a negative feedback loop in which no line is ever matched to stale cache
+        // null: the cached anchor was found and nothing follows it (a missing anchor reads the whole file, and a
+        // read failure is undefined: Codex MRI-1-2 P2.10). Re-caching the file's last line is then a no-op.
         if (file_data === null) {
           await System.get_last_monitor_line(
             complete_file_path,
@@ -88,9 +88,9 @@ async function phil_mri_monitor(System, directory) {
         }
       }
 
-      // Catch and handle when file not present in dir.
+      // The file could not be read: the pointer stays, the next capture retries.
       if (file_data === undefined) {
-        note.message = "File not found";
+        note.message = "File could not be read; the pointer stays";
         await addLogEvent(
           W,
           System.run_log,

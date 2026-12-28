@@ -1,8 +1,9 @@
 "use strict";
-// PLAN-PHILIPS-MRI-INSIGHTS.md §7 (MRI-1b): the RMMU short / long / magnet parsers take one file at a time.
-// A file's records only (no carry-over), records without a device time dropped and counted, an empty file
-// passed, an unparseable file passed, a failed insert stops the loop with the cache on the last stored file.
-// The database, the date helper and the System object are stubbed; nothing connects anywhere.
+// PLAN-PHILIPS-MRI-INSIGHTS.md §7 (MRI-1b) and Codex MRI-1-2 P1.1 / P2.12 / P3.2: the RMMU short / long / magnet
+// parsers (rmmu_files.js). Only confirmed bad input is passed (empty, no record match, every record undated); any
+// operational failure (read, date helper, mapping, insert, cache write) stops the loop with the cache on the last
+// stored file. Notes are fresh objects with no header values or error text.
+// The database, the mapper wrapper, the date helper and the System object are stubbed; nothing connects anywhere.
 const test = require("node:test");
 const assert = require("assert");
 const fs = require("fs");
@@ -14,84 +15,166 @@ function stub(rel, exports) {
   const id = require.resolve(path.join(root, rel));
   require.cache[id] = { id, filename: id, loaded: true, exports };
 }
+const MARK = "SYNTHETIC_MARKER_VALUE";
 const inserts = [];
-let fail_on = null; // a file name whose insert throws
+const fail = { insert: null, read: null, map: null, date: null, cache: null }; // file names whose step fails
 let current_file = null;
-stub("utils/db/pg-pool.js", { any: async (q) => { if (current_file === fail_on) throw new Error("insert failed"); inserts.push({ file: current_file, rows: (q.match(/\),\(/g) || []).length + 1 }); return []; } });
+stub("utils/db/pg-pool.js", { any: async (q) => {
+  if (current_file === fail.insert) throw Object.assign(new Error(`invalid input syntax for type integer: "${MARK}"`), { code: "22P02" });
+  inserts.push({ file: current_file, rows: (q.match(/\),\(/g) || []).length + 1, query: q }); return [];
+} });
+const realMap = require(path.join(root, "persist/map-data-to-schema.js"));
+stub("persist/map-data-to-schema.js", (rows, schema) => { if (current_file === fail.map) throw new Error(`map ${MARK}`); return realMap(rows, schema); });
 // month 13 = a garbled record: no device time
-stub("processing/date_processing/generateDateTimes.js", async (job, sys, table, date) => (/-13-/.test(date) ? null : new Date(`${date.replace(/-(\d)(?=-|$)/g, "-0$1")}T00:00:00Z`)));
+stub("processing/date_processing/generateDateTimes.js", async (job, sys, table, date) => {
+  if (current_file === fail.date) throw new Error(`date ${MARK}`);
+  return /-13-/.test(date) ? null : new Date(`${date.replace(/-(\d)(?=-|$)/g, "-0$1")}T00:00:00Z`);
+});
 
+const { files_after, MAX_FILES_PER_CAPTURE } = require("../rmmu_files");
 const magnet = require("../rmmu_magnet");
 const long = require("../rmmu_long_cryogenic");
+const short = require("../rmmu_short_cryogenic");
 
-const HEADER = "System ref:1234\nHospital name:SYNTHETIC\nSerial magnet:MAG0\nSerial meu:MEU0\n";
+const HEADER = `System ref:1234\nHospital name:${MARK}_SITE\nSerial magnet:${MARK}_MAG\nSerial meu:${MARK}_MEU\n`;
 const mrec = (n, mo = 12) => `${n},2026,${mo},0${(n % 9) + 1},10,11,12,13,05,1,FLD_ON\n`;
 const lrec = (n, mo = 12) => `${n},2026,${mo},0${(n % 9) + 1},10,11,12,13,1,2,3,4,5,6,7,8,9,10,N,N,N,N,N,11,12\n`;
+const srec = (n, mo = 12) => `${n},2026,${mo},0${(n % 9) + 1},10,11,12,13,2,3,4,5,6,7,8,9,10,N,N,N,N,N,11,12\n`;
 
-function system(dir, kind, files) {
-  const logs = [], cache = [];
+// The logger keeps REFERENCES (as utils/logger/log.js does until it serialises); tests read the notes afterwards.
+function system(dir, kind, files, cached = null) {
+  const events = [], cache = [];
+  const parsers = { magnet: ["rmmu_magnet_re", "rmmu_meta_data"], long: ["rmmu_long_re", "rmmu_meta_data"], short: ["rmmu_short_re", "rmmu_meta_data"] }[kind];
   return {
-    logs, cache, job_id: "job", sme: "SME00000", run_log: "run", I: "I", W: "W", E: "E", cal: "cal", det: "det", cat: "cat",
+    events, cache, job_id: "job", sme: "SME00000", run_log: "run", I: "I", W: "W", E: "E", cal: "cal", det: "det", cat: "cat",
     sysConfigData: { id: "SME00000", debian_server_path: dir, time_zone_id: "America/New_York" },
-    file_config: { parsers: kind === "magnet" ? ["rmmu_magnet_re", "rmmu_meta_data"] : ["rmmu_long_re", "rmmu_meta_data"], pg_tables: ["t"] },
-    directory_path: dir, files_in_dir: files.slice(), last_file_in_dir: null,
-    async addLogEvent(type, run_log, fn, tag, note) { logs.push({ type, message: note && note.message, file: note && note.file }); },
-    async get_directory_files() {}, async get_last_file_parsed() {},
-    update_files_to_process() { this.last_file_in_dir = this.files_in_dir[this.files_in_dir.length - 1]; },
-    async cache_last_file_name(file) { cache.push(file); },
+    file_config: { parsers, pg_tables: ["t"] },
+    directory_path: dir, files_in_dir: files.slice(), last_file_parsed: undefined,
+    async addLogEvent(type, run_log, fn, tag, note, err) { events.push({ type, note, err }); },
+    async get_directory_files() {}, async get_last_file_parsed() { this.last_file_parsed = cached; },
+    async cache_last_file_name(file) { if (file === fail.cache) return false; cache.push(file); return true; },
   };
 }
+const notes = (S) => S.events.map((e) => e.note);
+const serialised = (S) => JSON.stringify(S.events.map((e) => ({ type: e.type, note: e.note, err_msg: e.err && (e.err.stack ? e.err.stack : e.err) })));
 function files(spec) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pmr-rmmu-"));
   for (const [name, body] of spec) fs.writeFileSync(path.join(dir, name), body);
   return dir;
 }
-// run the parser with current_file tracking (the stubbed db needs the file being inserted)
 async function run(fn, S) {
-  const orig = S.addLogEvent.bind(S);
   const read = fs.promises.readFile;
-  fs.promises.readFile = async (p, ...a) => { current_file = path.basename(String(p)); return read(p, ...a); };
+  fs.promises.readFile = async (p, ...a) => {
+    current_file = path.basename(String(p));
+    if (current_file === fail.read) throw Object.assign(new Error(`EIO: i/o error, read ${MARK}`), { code: "EIO" });
+    return read(p, ...a);
+  };
   try { await fn(S); } finally { fs.promises.readFile = read; current_file = null; }
-  return orig;
 }
+const reset = () => { inserts.length = 0; for (const k of Object.keys(fail)) fail[k] = null; };
 
-test("magnet: per-file rows only; garbled records dropped; a file with only garbled records passed; cache per file", async () => {
-  inserts.length = 0; fail_on = null;
+test("magnet: per-file rows; undated records dropped and counted; an all-undated file is rejected; cache per file", async () => {
+  reset();
   const dir = files([["f1.txt", HEADER + mrec(1) + mrec(2)], ["f2.txt", HEADER + mrec(3, 13) + mrec(4, 13)], ["f3.txt", HEADER + mrec(5) + mrec(6, 13)]]);
   const S = system(dir, "magnet", ["f1.txt", "f2.txt", "f3.txt"]);
   await run(magnet, S);
-  assert.deepStrictEqual(inserts, [{ file: "f1.txt", rows: 2 }, { file: "f3.txt", rows: 1 }], "no carry-over between files");
+  assert.deepStrictEqual(inserts.map(({ file, rows }) => ({ file, rows })), [{ file: "f1.txt", rows: 2 }, { file: "f3.txt", rows: 1 }], "no carry-over between files");
   assert.deepStrictEqual(S.cache, ["f1.txt", "f2.txt", "f3.txt"]);
-  assert.ok(!S.logs.some((l) => l.type === "E"));
-  assert.ok(S.logs.some((l) => l.message === "No records to insert"));
+  assert.ok(!S.events.some((e) => e.type === "E"));
+  const rej = notes(S).find((n) => n.reason === "all_undated");
+  assert.deepStrictEqual([rej.file, rej.lines, rej.matched, rej.undated], ["f2.txt", 6, 2, 2]);
+  assert.ok(notes(S).some((n) => n.file === "f3.txt" && n.message === "Records without a device time dropped" && n.undated === 1));
 });
 
-test("long: a file with no record matches no longer stops the job; later files are read", async () => {
-  inserts.length = 0; fail_on = null;
+test("long: a non-empty file with no record match is rejected (reason no_records); later files are read", async () => {
+  reset();
   const dir = files([["l1.txt", HEADER + "garbage only\n"], ["l2.txt", HEADER + lrec(1) + lrec(2) + lrec(3)]]);
   const S = system(dir, "long", ["l1.txt", "l2.txt"]);
   await run(long, S);
-  assert.deepStrictEqual(inserts, [{ file: "l2.txt", rows: 3 }]);
+  assert.deepStrictEqual(inserts.map((x) => x.file), ["l2.txt"]);
   assert.deepStrictEqual(S.cache, ["l1.txt", "l2.txt"]);
+  const rej = notes(S).find((n) => n.reason === "no_records");
+  assert.deepStrictEqual([rej.file, rej.matched, S.events.find((e) => e.note === rej).type], ["l1.txt", 0, "W"]);
 });
 
-test("an unparseable file (records, no header) is logged and passed", async () => {
-  inserts.length = 0; fail_on = null;
-  const dir = files([["m1.txt", mrec(1)], ["m2.txt", HEADER + mrec(2)]]);
-  const S = system(dir, "magnet", ["m1.txt", "m2.txt"]);
-  await run(magnet, S);
-  assert.deepStrictEqual(inserts, [{ file: "m2.txt", rows: 1 }]);
-  assert.deepStrictEqual(S.cache, ["m1.txt", "m2.txt"]);
-  assert.ok(S.logs.some((l) => l.type === "W" && l.message === "File could not be parsed; passed" && l.file === "m1.txt"));
+test("short: a file without a header is stored with NULL header fields, not passed", async () => {
+  reset();
+  const dir = files([["s1.txt", srec(1) + srec(2)], ["s2.txt", HEADER + srec(3)]]);
+  const S = system(dir, "short", ["s1.txt", "s2.txt"]);
+  await run(short, S);
+  assert.deepStrictEqual(inserts.map(({ file, rows }) => ({ file, rows })), [{ file: "s1.txt", rows: 2 }, { file: "s2.txt", rows: 1 }]);
+  assert.ok(!inserts[0].query.includes(MARK) && inserts[1].query.includes(`${MARK}_SITE`));
+  assert.strictEqual(notes(S).find((n) => n.file === "s1.txt" && n.message === "Successful Insert").header, false);
+  assert.deepStrictEqual(S.cache, ["s1.txt", "s2.txt"]);
 });
 
-test("a failed insert stops the loop; the cache stays on the last stored file, so the next capture retries it", async () => {
-  inserts.length = 0; fail_on = "g2.txt";
-  const dir = files([["g1.txt", HEADER + mrec(1)], ["g2.txt", HEADER + mrec(2)], ["g3.txt", HEADER + mrec(3)]]);
-  const S = system(dir, "magnet", ["g1.txt", "g2.txt", "g3.txt"]);
+test("an empty file is passed with an I note", async () => {
+  reset();
+  const dir = files([["e1.txt", "\n\n"], ["e2.txt", HEADER + mrec(1)]]);
+  const S = system(dir, "magnet", ["e1.txt", "e2.txt"]);
   await run(magnet, S);
-  assert.deepStrictEqual(inserts, [{ file: "g1.txt", rows: 1 }]);
-  assert.deepStrictEqual(S.cache, ["g1.txt"]);
-  assert.ok(S.logs.some((l) => l.type === "E" && l.message === "File not stored; the next capture retries it" && l.file === "g2.txt"));
-  fail_on = null;
+  assert.deepStrictEqual(S.cache, ["e1.txt", "e2.txt"]);
+  assert.strictEqual(S.events.find((e) => e.note.message === "Empty file; passed").type, "I");
+});
+
+for (const [step, kind] of [["insert", "magnet"], ["read", "magnet"], ["map", "long"], ["date", "short"], ["cache", "magnet"]]) {
+  test(`operational failure (${step}) stops the loop; the cache stays on the last stored file; no error text in the log`, async () => {
+    reset();
+    const rec = { magnet: mrec, long: lrec, short: srec }[kind];
+    const dir = files([["a.txt", HEADER + rec(1)], ["b.txt", HEADER + rec(2)], ["c.txt", ""], ["d.txt", HEADER + rec(4)]]);
+    const S = system(dir, kind, ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    fail[step] = "b.txt";
+    await run({ magnet, long, short }[kind], S);
+    assert.deepStrictEqual(inserts.map((x) => x.file), step === "cache" ? ["a.txt", "b.txt"] : ["a.txt"]);
+    assert.deepStrictEqual(S.cache, ["a.txt"], "the cache never moves past b");
+    const e = S.events.find((x) => x.type === "E");
+    assert.deepStrictEqual([e.note.file, e.note.message], ["b.txt", "File not stored; the next capture retries it"]);
+    assert.ok(!serialised(S).includes(MARK), "an error message or header value reached the run log");
+    assert.match(e.err.stack, new RegExp(`^\\w+( [0-9A-Z]{5}| E[A-Z]+)? in phil_mri_rmmu_${kind} ${step}`));
+  });
+}
+
+test("notes are fresh objects: with a reference-keeping logger each success note names its own file; no header values", async () => {
+  reset();
+  const dir = files([["a.txt", HEADER + mrec(1)], ["b.txt", HEADER + mrec(2) + mrec(3)], ["c.txt", ""], ["d.txt", HEADER + mrec(4)]]);
+  const S = system(dir, "magnet", ["a.txt", "b.txt", "c.txt", "d.txt"]);
+  await run(magnet, S);
+  const ok = notes(S).filter((n) => n.message === "Successful Insert");
+  assert.deepStrictEqual(ok.map((n) => [n.file, n.number_of_rows]), [["a.txt", 1], ["b.txt", 2], ["d.txt", 1]]);
+  assert.deepStrictEqual(Object.keys(ok[1].first_row), ["lineno", "year", "mo", "dy", "hr", "mn", "ss", "hs"]);
+  assert.strictEqual(new Set(S.events.map((e) => e.note)).size, S.events.length, "a note object is reused");
+  assert.ok(!serialised(S).includes(MARK), "a header value reached the run log");
+});
+
+test("the cached file is gone: only later names are read (not the whole folder), with a W note", async () => {
+  reset();
+  assert.deepStrictEqual(files_after(["c", "a", "d"], "b"), { files: ["c", "d"], anchor_missing: true });
+  assert.deepStrictEqual(files_after(["c", "a", "b"], "b"), { files: ["c"], anchor_missing: false });
+  assert.deepStrictEqual(files_after(["c", "a"], null), { files: ["a", "c"], anchor_missing: false });
+  const dir = files([["a.txt", HEADER + mrec(1)], ["c.txt", HEADER + mrec(3)]]);
+  const S = system(dir, "magnet", ["a.txt", "c.txt"], "b.txt");
+  await run(magnet, S);
+  assert.deepStrictEqual(inserts.map((x) => x.file), ["c.txt"]);
+  assert.ok(S.events.some((e) => e.type === "W" && /cached file not found/.test(e.note.message)));
+});
+
+test("at most MAX_FILES_PER_CAPTURE files a capture; the rest waits for the next", async () => {
+  reset();
+  const spec = Array.from({ length: MAX_FILES_PER_CAPTURE + 2 }, (_, i) => [`f${String(i).padStart(3, "0")}.txt`, HEADER + mrec(1)]);
+  const dir = files(spec);
+  const S = system(dir, "magnet", spec.map((x) => x[0]));
+  await run(magnet, S);
+  assert.strictEqual(inserts.length, MAX_FILES_PER_CAPTURE);
+  assert.strictEqual(S.cache[S.cache.length - 1], spec[MAX_FILES_PER_CAPTURE - 1][0]);
+  assert.ok(notes(S).some((n) => n.files_waiting === 2));
+});
+
+test("a failed cache read (undefined) reads nothing rather than replaying the folder", async () => {
+  reset();
+  const dir = files([["a.txt", HEADER + mrec(1)]]);
+  const S = system(dir, "magnet", ["a.txt"]);
+  S.get_last_file_parsed = async function () { this.last_file_parsed = undefined; }; // the helper logged a Redis error
+  await run(magnet, S);
+  assert.deepStrictEqual(inserts, []);
+  assert.ok(S.events.some((e) => e.type === "E" && /could not be read/.test(e.note.message)));
 });

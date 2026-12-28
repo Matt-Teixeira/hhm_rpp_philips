@@ -20,7 +20,7 @@ const stub = (rel, exports) => { require.cache[at(rel)] = { id: at(rel), filenam
 stub("utils/db/pg-pool.js", {
   any: async (q) => {
     if (/^insert into "log"\."philips_cv_eventlog"/i.test(q)) {
-      if (state.failInsert) throw new Error("insert failed (test)");
+      if (state.failInsert) throw Object.assign(new Error(`insert failed (test): "${SECRET}"`), { code: "22P02", query: q });
       state.inserts.push(q);
     } else state.upserts++;
     return [];
@@ -155,6 +155,24 @@ test("MRI-1b §7: a stored memo or description reaches the rows, never a run-log
   assert.ok(ok && /"first_row":\{"host_date":"2026-11-25","host_time":"07:00:0[12]"/.test(ok.json), ok && ok.json);
   assert.ok(state.logs.every((l) => !l.json.includes(SECRET)), "a run-log note holds the memo");
   fs.rmSync(root, { recursive: true });
+});
+
+test("Codex MRI-1-2 P1.2: a failed insert reaches the run log without its message; an unreviewed category is 'other'", async () => {
+  const root = system({ daily_2026_11_20: { lines: [record("07:00:01")] } });
+  reset("daily_2026_11_19", { failInsert: true });
+  await run(root);
+  const e = state.logs.find((l) => l.type === "ERROR");
+  assert.ok(e && /22P02 in phil_cv_eventlog/.test(e.json), e && e.json);
+  assert.ok(state.logs.every((l) => !l.json.includes(SECRET)), "the error message reached the run log");
+  fs.rmSync(root, { recursive: true });
+  const root2 = system({ daily_2026_11_20: { lines: [record("07:00:02").replace(/^Acquisition/, `Note ${SECRET}`), record("07:00:01")] } });
+  reset("daily_2026_11_19");
+  await run(root2);
+  assert.ok(state.inserts[0].includes(SECRET), "the row keeps its category");
+  const ok = state.logs.find((l) => l.msg === "Successful Insert");
+  assert.ok(/"first_row":\{[^}]*"category":"other"/.test(ok.json) && /"last_row":\{[^}]*"category":"Acquisition"/.test(ok.json), ok.json);
+  assert.ok(state.logs.every((l) => !l.json.includes(SECRET)));
+  fs.rmSync(root2, { recursive: true });
 });
 
 test("review P2: a file whose every record is rejected keeps the pointer; once replaced, the next run loads it", async () => {

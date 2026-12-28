@@ -47,7 +47,7 @@ Across the 6 sample days, 1,013 (type, subsystem, family) keys carry the 442,324
 |---|---|---|---|---|---|---|
 | `pmr.error` | severity | every E row not ignored / console / continuation | `<subsystem>|<family>` (allow-list, Q19) | 204,107 | 18 | Q12 |
 | `pmr.warning` | severity | every W row not ignored / continuation | `<subsystem>|<family>` | 216,513 | 18 | Q12 |
-| `pmr.fatal` | severity | every F row; spectrometer dumps count once (rule `mpex_suspended`) | `<subsystem>|<family>` | 21,704 | 15 | Q12, Q13; F rows come in dumps (§10) |
+| `pmr.fatal` | severity | every F row; spectrometer dumps count once (rule `mpex_suspended`; since review 2026-12-28 its severity follows the row type: all 272 are F rows) | `<subsystem>|<family>` | 21,704 | 15 | Q12, Q13; F rows come in dumps (§10) |
 | `pmr.scan` | use | `scan_acq`: oc-scan-engine `SingleScan ChangesState from Measuring to AcqCompleted` | '' | 13,294 | 17 | one per acquired scan (Q16, §10) |
 | `pmr.scan_aborted` | use | `scan_aborted`: `SingleScan ChangesState from … to AcqAborted / Aborted` | '' | 979 | 17 | Q16 |
 | `pmr.image` | recon | `image_produced`: RECON `Image produced: <type>` | '' | 573,383 | 18 | images reconstructed; Q16 |
@@ -487,7 +487,7 @@ Every rule in `mapping.js`, in order (first match wins). *Wording* is the fixed 
 | 7 | `ign_sw_options` | ignore | 16,895 | 7 | 6 | — |
 | 8 | `ign_am_button` | ignore | 12,779 | 8 | 7 | — |
 | 9 | `vx_console` | console | 16,178 | 9 | 9 | — |
-| 10 | `mpex_suspended` | fatal | 272 | 2 | 2 | `pmr.fatal:<sub>\|<family>,pmr.spectrometer:task_suspended` |
+| 10 | `mpex_suspended` | fatal | 272 | 2 | 2 | `<severity of the row type>:<sub>\|<family>` (E / W / F rows only), `pmr.spectrometer:task_suspended` |
 | 11 | `mpex_dump` | trace | 1,929 | 2 | 2 | — |
 | 12 | `vx_exception` | error | 411 | 1 | 1 | `pmr.error:<sub>\|<family>,pmr.spectrometer:exception` |
 | 13 | `das_hw_error` | hw | 836 | 5 | 4 | `pmr.error:<sub>\|<family>,pmr.hw:das_hw_error` |
