@@ -3,11 +3,16 @@
 // tables; MRI-6 turns them into api views. Parameters: $1 system_id or NULL (all), $2 / $3 first / end device day or
 // NULL (coverage only). Device wall-clock times throughout (Q7). Output: ids, keys, closed dims and numbers.
 
-// Coverage per system-day, from the capture groups' spans [lo, hi] (device time of the first / last dated row read).
-// logcurrent is one byte stream read in contiguous deltas (§7.1: file = DB), so the time between two captures'
-// spans is the device not logging, not lost data: a day is "logged" from its first to its last dated row. Every
-// day from a system's first to its last logged day is listed, so a silent day shows as no_data. lines = the day's
-// I / S lines (pmr.trace) plus its severity facts; captures = the groups whose span touches the day.
+// Coverage per system-day (Codex MRI round 2 P2-8). Three states, none of which claims the device was off:
+//   logged    the day has counted lines (pmr.trace I / S lines plus severity facts): rows were observed that day
+//   silent    no counted line, but inside a capture group's span [lo, hi]: the log was read continuously across the
+//             day and held nothing it counts. An inference from contiguous byte offsets, not an observation: a file
+//             replaced by a larger one can lose its start unseen (replacement detection is deferred, plan §7), and
+//             lines the rules skip (dumps, the ignore list) are not counted
+//   unknown   no capture span touches the day: nothing was collected; the device may have been off, or collection
+//             may have failed, and the pipeline cannot tell which
+// Every day from a system's first to its last spanned day is listed. captures = the groups whose span touches the
+// day; first_at / last_at = the earliest / latest device time any span holds that day.
 const COVERAGE_SQL = `
   WITH s AS (
     SELECT system_id, lo, hi FROM insight.philips_mri_captures WHERE lo IS NOT NULL AND ($1::text IS NULL OR system_id = $1)),
@@ -21,7 +26,8 @@ const COVERAGE_SQL = `
     WHERE metric_key IN ('pmr.trace', 'pmr.error', 'pmr.warning', 'pmr.fatal') AND ($1::text IS NULL OR system_id = $1) GROUP BY 1, 2)
   SELECT cal.system_id, cal.day::text AS local_day, coalesce(c.captures, 0) AS captures,
          to_char(c.first_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS first_at, to_char(c.last_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS last_at,
-         coalesce(l.lines, 0)::bigint AS lines, CASE WHEN c.captures IS NULL THEN 'no_data' ELSE 'logged' END AS state
+         coalesce(l.lines, 0)::bigint AS lines,
+         CASE WHEN coalesce(l.lines, 0) > 0 THEN 'logged' WHEN c.captures IS NOT NULL THEN 'silent' ELSE 'unknown' END AS state
   FROM cal LEFT JOIN c USING (system_id, day) LEFT JOIN l USING (system_id, day)
   WHERE ($2::date IS NULL OR cal.day >= $2::date) AND ($3::date IS NULL OR cal.day < $3::date)
   ORDER BY 1, 2`;

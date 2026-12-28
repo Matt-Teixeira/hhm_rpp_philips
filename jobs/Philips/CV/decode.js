@@ -68,10 +68,16 @@ function parse_line(line, regex) {
   return m ? { ...m.groups } : null;
 }
 
-/** "category | date | time" of a record, for diagnostics; null when the text isn't a record start. */
+/**
+ * "category | date | time" of a record, for diagnostics; null when the text isn't a record start. The category
+ * goes through the reviewed vocabulary (util/row_ref.js cv_event_ref): a malformed record's first field can be any
+ * text, and it used to be returned verbatim (Codex MRI round 2 P1.4). Date and time are shaped by RECORD_START.
+ */
 function safe_head(record) {
   if (!RECORD_START.test(record)) return null;
-  return record.split(SEPARATOR).slice(0, 3).join(" | ").slice(0, 80);
+  const [category, host_date, host_time] = record.split(SEPARATOR);
+  const ref = require("../../../util/row_ref").cv_event_ref({ category, host_date, host_time });
+  return `${ref.category} | ${ref.host_date} | ${ref.host_time}`;
 }
 
 /**

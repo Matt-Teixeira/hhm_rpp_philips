@@ -157,6 +157,18 @@ async function phil_mri_logcurrent(file_config, System, capture_datetime) {
 
     // ** Begin Persist
 
+    // Complete lines read but none to store (blank or unmatched lines only): acknowledge them, insert nothing
+    // (pg-promise refuses an empty insert, so the same lines used to fail on every capture: Codex MRI round 2 P2.4).
+    // No complete line at all: updateRedisFileSize() keeps the cached offset.
+    if (mappedData.length === 0) {
+      note.number_of_rows = 0;
+      note.message = "No rows to insert";
+      await System.addLogEvent(System.I, System.run_log, "phil_mri_logcurrent", System.det, note, null);
+      await System.push_file_dt_queue(System.run_log, file_metadata);
+      await System.updateRedisFileSize();
+      return;
+    }
+
     // A large delta goes in two statements, both in ONE transaction (Codex MRI-1-2 P3.1): if the second failed after
     // the first committed, the retry of the same byte range would store the first half again under new ids.
     const halves =

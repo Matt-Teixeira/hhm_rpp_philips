@@ -11,13 +11,16 @@ const { args } = require("../cli");
 test("family labels fail closed: the reviewed wording, else the bare family; never anything else", () => {
   assert.deepStrictEqual(D.family_label("scu|other"), { label: "other", label_reviewed: false });
   assert.deepStrictEqual(D.family_label("a_adui|CA_ADJC_JobComponent::"), { label: "CA_ADJC_JobComponent::", label_reviewed: false });
-  const labels = new Map([["scu|X(y)", "Scan control X"]]);
-  assert.deepStrictEqual(D.family_label("scu|X(y)", labels), { label: "Scan control X", label_reviewed: true });
+  const fam = [...require("../allow_families")][0];
+  const labels = new Map([[fam, "Scan control X"]]);
+  assert.deepStrictEqual(D.family_label(fam, labels), { label: "Scan control X", label_reviewed: true });
   assert.ok(VD.label_ok({ dim_key: "scu|other", label: "other", label_reviewed: false }));
   assert.ok(!VD.label_ok({ dim_key: "scu|other", label: "scu|other", label_reviewed: false }));
   assert.ok(!VD.label_ok({ dim_key: "scu|other", label: "other", label_reviewed: true }));
-  assert.ok(VD.label_ok({ dim_key: "scu|X(y)", label: "Scan control X", label_reviewed: true }, labels));
-  assert.ok(!VD.label_ok({ dim_key: "scu|X(y)", label: "X(y)", label_reviewed: false }, labels));
+  assert.ok(VD.label_ok({ dim_key: fam, label: "Scan control X", label_reviewed: true }, labels));
+  assert.ok(!VD.label_ok({ dim_key: fam, label: fam.slice(fam.indexOf("|") + 1), label_reviewed: false }, labels));
+  // Codex MRI round 2 P2-7: a bare-family label of an unreviewed dim is not ok
+  assert.ok(!VD.label_ok({ dim_key: "scu|X(y)", label: "X(y)", label_reviewed: false }));
 });
 
 test("build_families: numbers as numbers, the rule version, label per row", () => {
@@ -125,4 +128,55 @@ test("derive arguments: --full needs --apply; derive-verify takes nothing", () =
   assert.throws(() => args(["derive", "--from", "2026-12-01"]), /only --apply and --full/);
   assert.throws(() => args(["derive-verify", "--apply"]), /takes/);
   assert.throws(() => args(["--apply", "--full"]), /only for derive/);
+});
+
+// Codex MRI round 2 P2-7: a check that catches a broken writer stays safe when the writer is broken
+test("derive-verify output never carries an unreviewed dim, label or system id; still not clean", async () => {
+  const MARK = "SYNTHETIC_MARKER_TEXT";
+  const daily = [{ system_id: "S1", local_day: "2026-12-01", metric_key: "pmr.error", dim: `scu|${MARK}`, n: "1", value_sum: null, value_min: null, value_max: null, value_p95: null, value_last: null, first_at: "2026-12-01T00:00:00.000000", last_at: "2026-12-01T00:00:00.000000" },
+    { system_id: `S1 ${MARK}`, local_day: "2026-12-01", metric_key: "pmr.trace", dim: "I|other", n: "1", value_sum: null, value_min: null, value_max: null, value_p95: null, value_last: null, first_at: null, last_at: null }];
+  const fams = [{ dim_key: `scu|${MARK}`, label: MARK, label_reviewed: false, n: "1", systems: 1, first_seen: "2026-12-01T00:00:00.000000", last_seen: "2026-12-01T00:00:00.000000" },
+    { dim_key: "scu|other", label: `x ${MARK}`, label_reviewed: false, n: "1", systems: 1, first_seen: "2026-12-01T00:00:00.000000", last_seen: "2026-12-01T00:00:00.000000" }];
+  const t = { async any(sql) {
+    if (sql === VD.DAILY_STORED_SQL) return daily;
+    if (sql === VD.DAILY_EXPECTED_SQL) return [];
+    if (sql === VD.FAMILIES_STORED_SQL) return fams;
+    if (sql === VD.FAMILIES_EXPECTED_SQL) return [];
+    return [{ system_id: `S9 ${MARK}`, metric_key: "pmr.error", first_day: "2026-12-01", last_day: "2026-12-01", days: 1, n: 1 }];
+  } };
+  const r = await VD.verify_derive(t);
+  const out = JSON.stringify(r, null, 1);
+  assert.strictEqual(r.clean, false);
+  assert.ok(!out.includes(MARK), "the report carries the marker");
+  assert.deepStrictEqual([r.leak.daily_dims_outside, r.leak.by_metric, r.leak.labels_outside], [1, { "pmr.error": 1 }, 2]);
+  assert.ok(out.includes("<unreviewed>"));
+});
+
+test("build_families refuses a severity dim outside the allow-lists (its text not in the error)", () => {
+  const MARK = "SYNTHETIC_MARKER_TEXT";
+  assert.throws(() => D.build_families([{ dim_key: `scu|${MARK}`, n: "1", systems: 1 }]), (e) => /outside the allow-lists/.test(e.message) && !e.message.includes(MARK));
+  assert.throws(() => D.build_families([{ dim_key: `${MARK}|other`, n: "1", systems: 1 }]), /outside the allow-lists/);
+});
+
+test("verify_magnet report keys: an unreviewed dim or system id is redacted", () => {
+  const VM = require("../verify_magnet");
+  const MARK = "SYNTHETIC_MARKER_TEXT";
+  const r = VM.compare(new Map([[`S1|2026-12-01|${MARK}|1`, 1], [`S1 ${MARK}|2026-12-01|FLD_ON|`, 1]]), new Map([["S1|2026-12-01|MMU_pressure|0", 1]]));
+  assert.ok(r.diffs.length === 3 && !JSON.stringify(r).includes(MARK));
+  assert.strictEqual(r.diffs.find((d) => d.key.startsWith("S1|2026-12-01|MMU")).key, "S1|2026-12-01|MMU_pressure|0");
+});
+
+// Codex MRI round 2 P3-4
+test("the gauges are pinned in the verifier and equal derive's (p95 for exactly these two)", () => {
+  assert.deepStrictEqual([...VD.GAUGES].sort(), ["pmr.gradient_load", "pmr.gradient_temp"]);
+  assert.deepStrictEqual([...D.GAUGES].sort(), [...VD.GAUGES].sort());
+  const src = require("fs").readFileSync(require.resolve("../verify_derive"), "utf8");
+  assert.doesNotMatch(src, /require\("\.\/derive"\)/);
+});
+
+// Codex MRI round 2 P2-8
+test("coverage: logged needs counted lines; a spanned day without them is silent; a day no span touches is unknown", () => {
+  const { COVERAGE_SQL } = require("../derived_sql");
+  assert.match(COVERAGE_SQL, /CASE WHEN coalesce\(l\.lines, 0\) > 0 THEN 'logged' WHEN c\.captures IS NOT NULL THEN 'silent' ELSE 'unknown' END/);
+  assert.doesNotMatch(COVERAGE_SQL, /no_data/);
 });

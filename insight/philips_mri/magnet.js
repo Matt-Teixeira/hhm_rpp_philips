@@ -9,7 +9,13 @@
 //                0 = Passed (Q23). Content: every field but message (a truncated copy folds into its full one, §7.2).
 // Reads (per source, job_state row SOURCES[s].job): rows with id above the watermark, in id order, plus a replay of
 // the rows captured since one day before the last successful run (Codex MRI-1/2 P2-8: a row committed below the
-// watermark after a later id is still read). INSERT ... ON CONFLICT DO NOTHING, so a replay adds only new content.
+// watermark after a later id is still read). The replay window bounds a commit delay by capture time, which the
+// source does not guarantee: a row can become visible late with an older capture_datetime (Codex MRI round 2 P2-2).
+// So once every FULL_REPLAY_MS the replay is COMPLETE: every row up to the watermark, in id batches (the sources are
+// small: thousands of RMMU rows, a few hundred thousand STT rows). stats.full_replay_at records the last one.
+// Writes: INSERT ... ON CONFLICT: new content is inserted (its device day goes to derive's pending); a known content
+// seen under a LOWER source id moves first_source_id and first_capture_datetime together to that row (the contract
+// is the lowest id, as a full build gives) and queues no rebuild (provenance only, no daily value changes).
 // No text is stored: hospital, serial and message columns are never selected; dims come from fixed lists.
 const crypto = require("crypto");
 const { pgp } = require("../db");
@@ -22,6 +28,7 @@ const RMMU_EVENTS = Object.freeze({ "01": "RT_ON", "02": "RT_OFF", "03": "HM_ON"
 const VALUE_EVENTS = Object.freeze(new Set(["12", "13", "14"]));
 const STT_RESULT = Object.freeze({ Error: 1, Passed: 0 });
 const BATCH = 50000;
+const FULL_REPLAY_MS = 24 * 3600e3;
 
 const G = (col) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 const SOURCES = Object.freeze({
@@ -95,24 +102,36 @@ const read_after = (s) => `SELECT src.id::text AS id, ${G("capture_datetime")} A
   WHERE src.id > $1 ORDER BY src.id LIMIT $2`;
 const read_replay = (s) => `SELECT id::text AS id, ${G("capture_datetime")} AS g, ${SOURCES[s].cols} FROM ${SOURCES[s].table}
   WHERE capture_datetime >= $1::timestamptz AND id <= $2`;
+// the complete replay: rows in (after, upto], in id order
+const read_range = (s) => `SELECT src.id::text AS id, ${G("capture_datetime")} AS g, ${SOURCES[s].cols} FROM ${SOURCES[s].table} src
+  WHERE src.id > $1 AND src.id <= $2 ORDER BY src.id LIMIT $3`;
 
 const FACT_CS = new pgp.helpers.ColumnSet([
   "system_id", "source", "event_hash", { name: "host_local", cast: "timestamp" }, "metric_key", "dim", "value_num", "rule_version",
   "first_source_id", { name: "first_capture_datetime", cast: "timestamptz" },
 ], { table: new pgp.helpers.TableName({ table: "philips_mri_magnet_facts", schema: "insight" }) });
 
-// Inserts new content only; the device days of the inserted facts go to derive's pending (§10.2), same transaction.
+// New content is inserted and its device days go to derive's pending (§10.2), same transaction. Known content with a
+// lower source id updates the two provenance columns only (xmax <> 0 on the returned row: an update, no pending).
+// -> { inserted, provenance }
+const PUT_SUFFIX = `ON CONFLICT (system_id, source, event_hash) DO UPDATE
+    SET first_source_id = EXCLUDED.first_source_id, first_capture_datetime = EXCLUDED.first_capture_datetime
+    WHERE EXCLUDED.first_source_id < insight.philips_mri_magnet_facts.first_source_id
+  RETURNING (xmax = 0) AS inserted, system_id, to_char(host_local, 'YYYY-MM-DD') AS d`;
 async function put_facts(t, facts) {
-  let inserted = 0;
+  let inserted = 0, provenance = 0;
   const days = new Map();
   for (let i = 0; i < facts.length; i += 5000) {
-    const r = await t.any(`${pgp.helpers.insert(facts.slice(i, i + 5000), FACT_CS)} ON CONFLICT (system_id, source, event_hash) DO NOTHING
-                           RETURNING system_id, to_char(host_local, 'YYYY-MM-DD') AS d`);
-    inserted += r.length;
-    for (const x of r) { if (!days.has(x.system_id)) days.set(x.system_id, new Set()); days.get(x.system_id).add(x.d); }
+    const r = await t.any(`${pgp.helpers.insert(facts.slice(i, i + 5000), FACT_CS)} ${PUT_SUFFIX}`);
+    for (const x of r) {
+      if (!x.inserted) { provenance++; continue; }
+      inserted++;
+      if (!days.has(x.system_id)) days.set(x.system_id, new Set());
+      days.get(x.system_id).add(x.d);
+    }
   }
   for (const s of [...days.keys()].sort()) await record_pending(t, s, [...days.get(s)].sort());
-  return inserted;
+  return { inserted, provenance };
 }
 
 // The replay start: one day before the last successful run (null: first run, nothing to replay).
@@ -125,14 +144,33 @@ async function apply_source(conn, L, source, { run_id, started_at = new Date(), 
   const S = SOURCES[source];
   const job = await L.read_job(conn, S.job);
   let W = job ? Number(job.watermark_id) : 0;
-  const stats = { source, watermark_before: W, read: 0, facts: 0, inserted: 0, replayed: 0, skips: new_skips() };
+  const prev_full = (job && job.last_run_stats && job.last_run_stats.full_replay_at) || null;
+  const stats = { source, watermark_before: W, read: 0, facts: 0, inserted: 0, provenance: 0, replayed: 0, replay: "none", full_replay_at: prev_full, skips: new_skips() };
+  const put = async (t, facts) => { const r = await put_facts(t, facts); stats.inserted += r.inserted; stats.provenance += r.provenance; };
+  const full_due = W > 0 && (!prev_full || started_at.getTime() - Date.parse(prev_full) >= FULL_REPLAY_MS);
   const since = replay_since(job);
-  if (since) {
+  if (full_due) {
+    // every row up to the watermark, in id batches (P2-2)
+    stats.replay = "full";
+    for (let after = 0; ;) {
+      let n = 0;
+      await conn.tx(L.rr_tx, async (t) => {
+        const rows = await t.any(read_range(source), [after, W, batch]);
+        n = rows.length;
+        if (!n) return;
+        stats.replayed += n;
+        await put(t, [...build(source, rows).facts.values()]);
+        after = Number(rows[n - 1].id);
+      });
+      if (n < batch) break;
+    }
+    stats.full_replay_at = started_at.toISOString();
+  } else if (since && W > 0) {
+    stats.replay = "window";
     await conn.tx(L.rr_tx, async (t) => {
       const rows = await t.any(read_replay(source), [since, W]);
-      const b = build(source, rows);
       stats.replayed = rows.length;
-      stats.inserted += await put_facts(t, [...b.facts.values()]);
+      await put(t, [...build(source, rows).facts.values()]);
     });
   }
   for (;;) {
@@ -145,13 +183,15 @@ async function apply_source(conn, L, source, { run_id, started_at = new Date(), 
       for (const [k, v] of Object.entries(b.skips)) stats.skips[k] += v;
       const facts = [...b.facts.values()];
       stats.read += n; stats.facts += facts.length;
-      stats.inserted += await put_facts(t, facts);
+      await put(t, facts);
       W = Number(rows[rows.length - 1].id);
       await L.write_job(t, { job: S.job, watermark_id: W, run_id, started_at, status: "ok", stats });
     });
     log(`  ${source}: ${stats.read} rows read, ${stats.inserted} new facts, watermark ${W}`);
     if (n < batch) break;
   }
+  // a first run read every row from id 0: that is a complete read
+  if (stats.watermark_before === 0) stats.full_replay_at = started_at.toISOString();
   await conn.tx((t) => L.write_job(t, { job: S.job, watermark_id: W, run_id, started_at, status: "ok", stats }));
   return { ...stats, watermark: W };
 }
@@ -171,14 +211,18 @@ async function dry_source(c, source, { batch = BATCH } = {}) {
   return { ...acc, read };
 }
 
-// -> Map 'system|dim|value' -> distinct facts
+// -> Map 'system|device day|dim|value' -> distinct facts (the day: Codex MRI round 2 P3-1, a fact moved to another
+// day used to compare equal)
 function cells_of(facts) {
   const m = new Map();
-  for (const f of facts) { const k = `${f.system_id}|${f.dim}|${f.value_num === null ? "" : f.value_num}`; m.set(k, (m.get(k) || 0) + 1); }
+  for (const f of facts) {
+    const k = `${f.system_id}|${String(f.host_local).slice(0, 10)}|${f.dim}|${f.value_num === null ? "" : f.value_num}`;
+    m.set(k, (m.get(k) || 0) + 1);
+  }
   return m;
 }
 
 module.exports = {
-  RMMU_EVENTS, VALUE_EVENTS, STT_RESULT, SOURCES, BATCH, new_skips, rmmu_time, rmmu_fact, stt_fact, build, num_text,
-  read_after, read_replay, put_facts, replay_since, apply_source, dry_source, cells_of, FACT_CS,
+  RMMU_EVENTS, VALUE_EVENTS, STT_RESULT, SOURCES, BATCH, FULL_REPLAY_MS, new_skips, rmmu_time, rmmu_fact, stt_fact, build, num_text,
+  read_after, read_replay, read_range, put_facts, replay_since, apply_source, dry_source, cells_of, FACT_CS,
 };

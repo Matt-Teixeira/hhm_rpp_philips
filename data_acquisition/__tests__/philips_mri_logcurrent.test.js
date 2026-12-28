@@ -125,3 +125,44 @@ test("lines split as before (CRLF, LF, bare CR); a large file streams in chunks 
   const got = await lines(u.file_data);
   assert.deepStrictEqual([got.length, got[29999].slice(-9), u.read_upto], [30000, "row 29999", Buffer.byteLength(big) - "partial".length]);
 });
+
+// Codex MRI round 2 P2.4: line ends found on their own
+const read_all = async (body, prev = 0) => {
+  const file = path.join(dir, "logcurrent.log");
+  fs.writeFileSync(file, body);
+  const s = make();
+  s.prev_file_size = prev; s.current_file_size = Buffer.byteLength(body); s.getFileSizeDelta();
+  await s.getFileData();
+  const out = [];
+  if (s.file_data) for await (const l of s.file_data) out.push(l);
+  return { s, out };
+};
+
+test("bare CR records: each is a line, the offset is after the last CR (was: zero rows, null offset)", async () => {
+  const { s, out } = await read_all("a\rb\r");
+  assert.deepStrictEqual([out, s.read_upto], [["a", "b"], 4]);
+});
+
+test("a CRLF split across two stream chunks is one line end; a CR-only file streams line by line", async () => {
+  const x = "x".repeat(65535); // the CR is the first chunk's last byte (64 KiB chunks), the LF the next chunk's first
+  const r = await read_all(`${x}\r\ny\n`);
+  assert.deepStrictEqual([r.out.length, r.out[0].length, r.out[1], r.s.read_upto], [2, 65535, "y", 65535 + 4]);
+  const body = Array.from({ length: 20000 }, (_, i) => `rec ${i}`).join("\r") + "\r";
+  const c = await read_all(body);
+  assert.deepStrictEqual([c.out.length, c.out[19999], c.s.read_upto], [20000, "rec 19999", Buffer.byteLength(body)]);
+});
+
+test("a range that ends on a CR completes that line; the LF written later reads as an empty line", async () => {
+  const a = await read_all("a\r");
+  assert.deepStrictEqual([a.out, a.s.read_upto], [["a"], 2]);
+  const b = await read_all("a\r\nb\n", 2);
+  assert.deepStrictEqual([b.out, b.s.read_upto], [["", "b"], 5]);
+});
+
+test("nothing complete read: updateRedisFileSize stores nothing and re-stats nothing (Codex MRI round 2 P1.1)", async () => {
+  const { s, out } = await read_all("2026-12-28 01:01:00.00 D I RE", 0);
+  assert.deepStrictEqual([out, s.read_upto], [[], null]);
+  stored.length = 0; restat = 0;
+  await s.updateRedisFileSize();
+  assert.deepStrictEqual([stored, restat], [[], 0]);
+});

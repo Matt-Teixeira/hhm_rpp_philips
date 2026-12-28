@@ -95,6 +95,7 @@ test("Codex P2-13 / P3-3: apply refuses version 13 without the facts table, and 
   const base = (has_013, w, any_capture) => conn([
     [/current_user AS u/, { u: "insight_writer", su: false, can_read_0: true, has_013 }],
     [/schema_migrations/, { v: 13 }],
+    [/backfill_done/, { extract_w: w, backfill_done: null, backfill_groups: "0", rmmu_w: null, stt_w: null, reconcile_status: null, any_capture, any_rmmu: false, any_stt: false }],
     [/any_capture/, { w, any_capture }],
     [/metric_catalog/, catalog_rows()],
   ]);
@@ -103,6 +104,25 @@ test("Codex P2-13 / P3-3: apply refuses version 13 without the facts table, and 
   const ok = await L.preflight(base(true, "500", true), { mode: "apply" });
   assert.deepStrictEqual([ok.schema_version, ok.catalog.ok], [13, true]);
   assert.strictEqual((await L.preflight(base(true, null, false), { mode: "apply" })).catalog.ok, true, "a first run: no job row yet");
+});
+
+// Codex MRI round 2 P2-3: 013 rolled back and re-applied under old job rows
+test("preflight apply refuses checkpoints that vouch for rows the tables no longer hold", async () => {
+  process.env.INSIGHT_PG_USER = "insight_writer";
+  const st = (x) => conn([
+    [/current_user AS u/, { u: "insight_writer", su: false, can_read_0: true, has_013: true }],
+    [/schema_migrations/, { v: 13 }],
+    [/backfill_done/, { extract_w: "0", backfill_done: null, backfill_groups: "0", rmmu_w: null, stt_w: null, reconcile_status: null, any_capture: false, any_rmmu: false, any_stt: false, ...x }],
+    [/any_capture/, { w: x.extract_w || "0", any_capture: !!x.any_capture }],
+    [/metric_catalog/, catalog_rows()],
+  ]);
+  await assert.rejects(L.preflight(st({ backfill_done: "2026-12-27", backfill_groups: "40" }), { mode: "apply" }), /read 40 capture groups through 2026-12-27 but there are no captures.*delete every philips_mri_\* job_state row/);
+  await assert.rejects(L.preflight(st({ rmmu_w: "3100" }), { mode: "apply" }), /philips_mri_rmmu_magnet has watermark 3100 but no RMMU facts/);
+  await assert.rejects(L.preflight(st({ stt_w: "9", any_rmmu: true }), { mode: "apply" }), /philips_mri_stt_magnet has watermark 9/);
+  await assert.rejects(L.preflight(st({ reconcile_status: "ok" }), { mode: "apply" }), /philips_mri_reconcile has a checkpoint/);
+  // consistent: a backfill over empty days only, or facts present
+  await L.preflight(st({ backfill_done: "2026-07-03", backfill_groups: "0" }), { mode: "apply" });
+  await L.preflight(st({ backfill_done: "2026-12-27", backfill_groups: "40", any_capture: true, rmmu_w: "3100", any_rmmu: true, stt_w: "9", any_stt: true }), { mode: "apply" });
 });
 
 test("preflight: every source table the run reads needs SELECT (the magnet extract names its two)", async () => {
@@ -168,6 +188,74 @@ test("backfill: a failure records status error with the last finished day; the r
   assert.strictEqual(c2.writes[c2.writes.length - 1].status, "ok");
 });
 
+// Codex MRI round 2 P1-3: the progress is one contiguous interval from the run's first day
+test("backfill: another --from is refused once there is progress (no jump over undone days); status says why", async () => {
+  const days = { "2026-07-01": day_groups("2026-07-01", 1, 10), "2026-12-27": day_groups("2026-12-27", 1, 500) };
+  const c = bf_conn(days);
+  await L.backfill(c, { from: "2026-07-01", to: "2026-07-02", run_id: "r", pause_ms: 0 });
+  const job = c.jobs[L.BACKFILL_JOB];
+  assert.deepStrictEqual([job.last_run_stats.covered_from, job.last_run_stats.done_through, job.last_run_stats.groups_total], ["2026-07-01", "2026-07-01", 1]);
+  const c2 = bf_conn(days, { job });
+  await assert.rejects(L.backfill(c2, { from: "2026-12-27", to: "2026-12-28", run_id: "r2", pause_ms: 0 }), /resume with --from 2026-07-01/);
+  assert.strictEqual(c2.writes.length, 0, "wrote progress");
+  const st = await L.backfill_status(bf_conn(days, { job }), { from: "2026-12-27", to: "2026-12-28" });
+  assert.deepStrictEqual([st.days_left, /resume with --from 2026-07-01/.test(st.refuse)], [0, true]);
+  const ok = await L.backfill_status(bf_conn(days, { job }), { from: "2026-07-01", to: "2026-12-28" });
+  assert.deepStrictEqual([ok.refuse, ok.next_day, ok.days_left], [null, "2026-07-02", 179]);
+  // a first run from a later day records that day as covered_from (and then cannot hand over: start-watermark test)
+  const c3 = bf_conn(days);
+  await L.backfill(c3, { from: "2026-12-27", to: "2026-12-28", run_id: "r3", pause_ms: 0 });
+  assert.strictEqual(c3.jobs[L.BACKFILL_JOB].last_run_stats.covered_from, "2026-12-27");
+});
+
+test("backfill: fresh_from = the first day scanned less than FRESH_MS after it ended (kept across runs)", async () => {
+  const days = { "2026-12-25": day_groups("2026-12-25", 1, 10), "2026-12-26": day_groups("2026-12-26", 1, 20), "2026-12-27": day_groups("2026-12-27", 1, 30) };
+  const now = () => Date.parse("2026-12-28T00:10:00Z"); // 12-25 ended 2 days 10 min ago; 12-26 one day 10 min ago
+  const c = bf_conn(days);
+  await L.backfill(c, { from: "2026-12-25", to: "2026-12-27", run_id: "r", pause_ms: 0, now });
+  assert.strictEqual(c.jobs[L.BACKFILL_JOB].last_run_stats.fresh_from, "2026-12-26");
+  const c2 = bf_conn(days, { job: c.jobs[L.BACKFILL_JOB] });
+  await L.backfill(c2, { from: "2026-12-25", to: "2026-12-28", run_id: "r2", pause_ms: 0, now });
+  assert.strictEqual(c2.jobs[L.BACKFILL_JOB].last_run_stats.fresh_from, "2026-12-26");
+});
+
+test("reconcile_since: manual = from; else the last continuous reconcile - 1 day, or before the first the backfill's fresh_from", () => {
+  const now = new Date("2026-12-28T12:00:00Z");
+  assert.strictEqual(L.reconcile_since(now, 3, null, "2026-12-01T00:00:00Z", "2026-11-01"), "2026-12-01T00:00:00.000Z");
+  assert.strictEqual(L.reconcile_since(now, 3, "2026-12-20T00:00:00Z", null, "2026-11-01"), "2026-12-19T00:00:00.000Z");
+  assert.strictEqual(L.reconcile_since(now, 3, null, null, "2026-12-20"), "2026-12-20T00:00:00.000Z");
+  assert.strictEqual(L.reconcile_since(now, 3, null, null, null), "2026-12-25T12:00:00.000Z");
+  assert.strictEqual(L.reconcile_since(now, 3, null, null, "2026-12-27"), "2026-12-25T12:00:00.000Z", "never later than now - days");
+});
+
+// a reconcile stub: job rows in memory, no source groups
+function rc_conn(jobs) {
+  const writes = [];
+  const c = conn([[/FROM insight.job_state/, null], [/GROUP BY system_id, capture_datetime/, []], [/FROM insight.philips_mri_captures/, []]]);
+  const o = c.oneOrNone, none = c.none, any = c.any;
+  c.oneOrNone = (sql, p) => { o(sql, p); return jobs[p[0]] || null; };
+  c.any = (sql, p) => { if (/GROUP BY system_id, capture_datetime/.test(sql)) c.since = p[0]; return any(sql, p); };
+  c.none = (sql, p) => { if (/INSERT INTO insight.job_state/.test(sql) && p.length >= 6) writes.push({ job: p[0], stats: JSON.parse(p[5]) }); return none(sql, p); };
+  c.writes = writes;
+  return c;
+}
+
+test("reconcile --apply: refused before the start watermark; a manual --from never moves the continuous checkpoint; the first continuous one starts at fresh_from", async () => {
+  const now = new Date("2026-12-28T12:00:00Z");
+  await assert.rejects(L.reconcile_apply(rc_conn({}), { run_id: "r", started_at: now }), /no watermark .*hand-over/);
+  const bf = { last_run_stats: { covered_from: "2026-07-01", done_through: "2026-12-20", fresh_from: "2026-12-20" } };
+  const jobs = { [L.JOB]: { watermark_id: "500" }, [L.BACKFILL_JOB]: bf };
+  const m = rc_conn(jobs);
+  await L.reconcile_apply(m, { from: "2026-12-28T00:00:00.000Z", run_id: "r", started_at: now });
+  assert.deepStrictEqual(m.writes.map((w) => [w.job, w.stats.basis]), [[L.RECONCILE_MANUAL_JOB, "manual"]]);
+  const f = rc_conn(jobs);
+  const r = await L.reconcile_apply(f, { run_id: "r", started_at: now });
+  assert.deepStrictEqual([r.basis, f.since, f.writes[0].job], ["backfill_fresh_from", "2026-12-20T00:00:00.000Z", L.RECONCILE_JOB]);
+  const later = rc_conn({ ...jobs, [L.RECONCILE_JOB]: { last_run_status: "ok", last_run_started_at: "2026-12-27T00:00:00Z" } });
+  const r2 = await L.reconcile_apply(later, { run_id: "r", started_at: now });
+  assert.deepStrictEqual([r2.basis, later.since], ["last_reconcile", "2026-12-25T12:00:00.000Z"]);
+});
+
 test("start-watermark: refused while the extract has a watermark or the backfill is short; else just below the first id captured at --to", async () => {
   const mk = (extract, bf, first_after, top) => conn([
     [/FROM insight.job_state/, (sql) => null],
@@ -179,7 +267,7 @@ test("start-watermark: refused while the extract has a watermark or the backfill
     c.oneOrNone = (sql, p) => { o(sql, p); return p[0] === L.JOB ? extract : bf; };
     return c;
   };
-  const done = (d) => ({ last_run_stats: { done_through: d } });
+  const done = (d, from = "2026-07-01") => ({ last_run_stats: { covered_from: from, done_through: d } });
   let p = await L.start_watermark_plan(with_jobs(null, done("2026-12-27"), "5001", "6000"), { to: "2026-12-28" });
   assert.deepStrictEqual([p.watermark, p.refuse], [5000, null]);
   p = await L.start_watermark_plan(with_jobs(null, done("2026-12-27"), null, "6000"), { to: "2026-12-28" });
@@ -190,6 +278,14 @@ test("start-watermark: refused while the extract has a watermark or the backfill
   assert.match(p.refuse, /done through 2026-12-26/);
   p = await L.start_watermark_plan(with_jobs(null, null, "5001", "6000"), { to: "2026-12-28" });
   assert.match(p.refuse, /done through nothing/);
+  // Codex MRI round 2 P1-3: a run that does not start at the history start cannot hand over
+  p = await L.start_watermark_plan(with_jobs(null, done("2026-12-27", "2026-12-27"), "5001", "6000"), { to: "2026-12-28" });
+  assert.match(p.refuse, /starts at 2026-12-27, after the history start 2026-07-01/);
+  // P3-2: a watermark of 0 is refused (the regular extract reads 0 as unset)
+  p = await L.start_watermark_plan(with_jobs(null, done("2026-12-27"), "1", "6000"), { to: "2026-12-28" });
+  assert.deepStrictEqual([p.watermark, /watermark would be 0/.test(p.refuse)], [0, true]);
+  p = await L.start_watermark_plan(with_jobs(null, done("2026-12-27"), null, null), { to: "2026-12-28" });
+  assert.match(p.refuse, /watermark would be 0/);
   const c = with_jobs({ watermark_id: "77" }, done("2026-12-27"), "5001", "6000");
   await assert.rejects(L.set_start_watermark(c, { to: "2026-12-28", run_id: "r" }), /refusing/);
   assert.ok(!c.log.some((q) => typeof q === "string" && /INSERT INTO insight.job_state/.test(q)), "wrote a watermark");

@@ -17,7 +17,7 @@ function stub(rel, exports) {
 }
 const MARK = "SYNTHETIC_MARKER_VALUE";
 const inserts = [];
-const fail = { insert: null, read: null, map: null, date: null, cache: null }; // file names whose step fails
+const fail = { insert: null, read: null, map: null, date: null, cache: null, grow: null }; // file names whose step fails (grow: appended to while read)
 let current_file = null;
 stub("utils/db/pg-pool.js", { any: async (q) => {
   if (current_file === fail.insert) throw Object.assign(new Error(`invalid input syntax for type integer: "${MARK}"`), { code: "22P02" });
@@ -57,9 +57,14 @@ function system(dir, kind, files, cached = null) {
 }
 const notes = (S) => S.events.map((e) => e.note);
 const serialised = (S) => JSON.stringify(S.events.map((e) => ({ type: e.type, note: e.note, err_msg: e.err && (e.err.stack ? e.err.stack : e.err) })));
-function files(spec) {
+// Files settled an hour ago (SETTLE_MS); `fresh` names keep their just-written time.
+function files(spec, fresh = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pmr-rmmu-"));
-  for (const [name, body] of spec) fs.writeFileSync(path.join(dir, name), body);
+  const old = new Date(Date.now() - 3600e3);
+  for (const [name, body] of spec) {
+    fs.writeFileSync(path.join(dir, name), body);
+    if (!fresh.includes(name)) fs.utimesSync(path.join(dir, name), old, old);
+  }
   return dir;
 }
 async function run(fn, S) {
@@ -67,7 +72,9 @@ async function run(fn, S) {
   fs.promises.readFile = async (p, ...a) => {
     current_file = path.basename(String(p));
     if (current_file === fail.read) throw Object.assign(new Error(`EIO: i/o error, read ${MARK}`), { code: "EIO" });
-    return read(p, ...a);
+    const out = await read(p, ...a);
+    if (current_file === fail.grow) fs.appendFileSync(String(p), mrec(9));
+    return out;
   };
   try { await fn(S); } finally { fs.promises.readFile = read; current_file = null; }
 }
@@ -108,13 +115,48 @@ test("short: a file without a header is stored with NULL header fields, not pass
   assert.deepStrictEqual(S.cache, ["s1.txt", "s2.txt"]);
 });
 
-test("an empty file is passed with an I note", async () => {
+test("a settled empty file is rejected (W note, reason empty) and counted", async () => {
   reset();
   const dir = files([["e1.txt", "\n\n"], ["e2.txt", HEADER + mrec(1)]]);
   const S = system(dir, "magnet", ["e1.txt", "e2.txt"]);
   await run(magnet, S);
   assert.deepStrictEqual(S.cache, ["e1.txt", "e2.txt"]);
-  assert.strictEqual(S.events.find((e) => e.note.message === "Empty file; passed").type, "I");
+  const rej = S.events.find((e) => e.note.reason === "empty");
+  assert.deepStrictEqual([rej.type, rej.note.file], ["W", "e1.txt"]);
+  const done = notes(S).find((n) => n.message === "Capture done");
+  assert.deepStrictEqual([done.stored, done.rejected, done.empty], [1, 1, 1]);
+});
+
+// Codex MRI round 2 P1.2
+test("an invalid time zone: nothing read, nothing rejected, the cache does not move; an E note", async () => {
+  reset();
+  const dir = files([["a.txt", HEADER + mrec(1)], ["b.txt", HEADER + mrec(2)]]);
+  const S = system(dir, "magnet", ["a.txt", "b.txt"]);
+  S.sysConfigData.time_zone_id = "Not/A_Zone";
+  await run(magnet, S);
+  assert.deepStrictEqual([inserts.length, S.cache.length], [0, 0]);
+  assert.ok(S.events.some((e) => e.type === "E" && /time zone/.test(e.note.message)));
+  assert.ok(!notes(S).some((n) => n.reason));
+});
+
+test("a file changed in the last SETTLE_MS waits, and so do later names; earlier files are stored", async () => {
+  reset();
+  const dir = files([["a.txt", HEADER + mrec(1)], ["b.txt", ""], ["c.txt", HEADER + mrec(3)]], ["b.txt"]);
+  const S = system(dir, "magnet", ["a.txt", "b.txt", "c.txt"]);
+  await run(magnet, S);
+  assert.deepStrictEqual([inserts.map((x) => x.file), S.cache], [["a.txt"], ["a.txt"]]);
+  assert.ok(!notes(S).some((n) => n.reason), "the unfinished empty file was rejected");
+  assert.strictEqual(notes(S).find((n) => n.message === "Capture done").waiting, 2);
+});
+
+test("a file that changes while it is read waits for the next capture (nothing stored from it)", async () => {
+  reset();
+  const dir = files([["a.txt", HEADER + mrec(1)], ["b.txt", HEADER + mrec(2)]]);
+  const S = system(dir, "magnet", ["a.txt", "b.txt"]);
+  fail.grow = "b.txt";
+  await run(magnet, S);
+  assert.deepStrictEqual([inserts.map((x) => x.file), S.cache], [["a.txt"], ["a.txt"]]);
+  assert.ok(notes(S).some((n) => n.file === "b.txt" && /changed while read/.test(n.message)));
 });
 
 for (const [step, kind] of [["insert", "magnet"], ["read", "magnet"], ["map", "long"], ["date", "short"], ["cache", "magnet"]]) {

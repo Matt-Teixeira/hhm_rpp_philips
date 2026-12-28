@@ -14,32 +14,45 @@ const VALID_TIME = `year BETWEEN 1990 AND 2100 AND mo BETWEEN 1 AND 12 AND hr BE
   AND dy <= CASE WHEN year BETWEEN 1990 AND 2100 AND mo BETWEEN 1 AND 12
                  THEN extract(day FROM make_date(year, mo, 1) + interval '1 month' - interval '1 day') ELSE 0 END`;
 
+// Per system x DEVICE DAY x dim x value (the day: Codex MRI round 2 P3-1). The RMMU day is built as text from the
+// validated fields (no date function on a row that could fail it).
+const RMMU_DAY = "lpad(year::text, 4, '0') || '-' || lpad(mo::text, 2, '0') || '-' || lpad(dy::text, 2, '0')";
 const SQL = {
   rmmu_magnet: `
     WITH d AS (SELECT DISTINCT system_id, year, mo, dy, hr, mn, ss, hs, event, data, descr FROM mag.philips_mri_rmmu_magnet)
-    SELECT system_id, ${EVENT_NAME} AS dim, '' AS value, count(*)::bigint AS n
+    SELECT system_id, ${RMMU_DAY} AS day, ${EVENT_NAME} AS dim, '' AS value, count(*)::bigint AS n
     FROM d WHERE ${EVENT_NAME} IS NOT NULL AND btrim(descr) = ${EVENT_NAME} AND ${VALID_TIME}
-    GROUP BY 1, 2`,
+    GROUP BY 1, 2, 3`,
   stt_magnet: `
     WITH d AS (SELECT DISTINCT system_id, host_date, host_time, header_1, header_2, category, status_value, test_result_2, test_result
                FROM log.stt_magnet WHERE btrim(test_result) IN ('Error', 'Passed') AND host_date IS NOT NULL AND host_time IS NOT NULL)
-    SELECT system_id, CASE WHEN header_2 = ANY($1::text[]) THEN header_2 ELSE 'other' END AS dim,
+    SELECT system_id, host_date::text AS day, CASE WHEN header_2 = ANY($1::text[]) THEN header_2 ELSE 'other' END AS dim,
            CASE btrim(test_result) WHEN 'Error' THEN '1' ELSE '0' END AS value, count(*)::bigint AS n
-    FROM d GROUP BY 1, 2, 3`,
+    FROM d GROUP BY 1, 2, 3, 4`,
 };
-const STORED_SQL = `SELECT system_id, dim, coalesce(value_num::int::text, '') AS value, count(*)::bigint AS n
-  FROM insight.philips_mri_magnet_facts WHERE source = $1 GROUP BY 1, 2, 3`;
+const STORED_SQL = `SELECT system_id, host_local::date::text AS day, dim, coalesce(value_num::int::text, '') AS value, count(*)::bigint AS n
+  FROM insight.philips_mri_magnet_facts WHERE source = $1 GROUP BY 1, 2, 3, 4`;
 
-const to_map = (rows) => new Map(rows.map((r) => [`${r.system_id}|${r.dim}|${r.value}`, Number(r.n)]));
+const to_map = (rows) => new Map(rows.map((r) => [`${r.system_id}|${r.day}|${r.dim}|${r.value}`, Number(r.n)]));
 const expected = async (c, source) => to_map(await c.any(SQL[source], [[...STT_KEYS]]));
 const stored = async (c, source) => to_map(await c.any(STORED_SQL, [source]));
 
-// got / want: Map 'system|dim|value' -> n
+// A difference's key as printed (Codex MRI round 2 P2-7): a stored dim or system id outside the reviewed lists is
+// redacted (the event names here, the STT keys), so a broken writer's text never reaches the report.
+const EVENT_NAMES = new Set(EVENTS.map(([, n]) => n));
+function safe_key(k) {
+  const [sys, day, dim, value] = String(k).split("|");
+  const ok_dim = EVENT_NAMES.has(dim) || dim === "other" || STT_KEYS.has(dim);
+  return [/^[A-Z0-9_]{1,24}$/.test(sys) ? sys : "<unreviewed>", /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "<unreviewed>",
+    ok_dim ? dim : "<unreviewed>", /^(|0|1)$/.test(value) ? value : "<unreviewed>"].join("|");
+}
+
+// got / want: Map 'system|day|dim|value' -> n
 function compare(got, want) {
   const diffs = [];
   const keys = [...new Set([...got.keys(), ...want.keys()])].sort();
-  for (const k of keys) if ((got.get(k) || 0) !== (want.get(k) || 0)) diffs.push({ key: k, extract: got.get(k) || 0, sql: want.get(k) || 0 });
+  for (const k of keys) if ((got.get(k) || 0) !== (want.get(k) || 0)) diffs.push({ key: safe_key(k), extract: got.get(k) || 0, sql: want.get(k) || 0 });
   return { cells: keys.length, facts: [...want.values()].reduce((a, b) => a + b, 0), diffs };
 }
 
-module.exports = { expected, stored, compare, SQL, EVENTS };
+module.exports = { expected, stored, compare, safe_key, SQL, EVENTS };

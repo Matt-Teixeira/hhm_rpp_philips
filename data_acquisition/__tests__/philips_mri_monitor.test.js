@@ -8,7 +8,6 @@ const path = require("path");
 const root = path.join(__dirname, "..", "..");
 const calls = { logs: [], redis_set: [] };
 let redis_value = null;
-let tail_value = null;
 
 function stub(rel, exports) {
   const id = require.resolve(path.join(root, rel));
@@ -19,7 +18,6 @@ stub("redis/philips_monitoring.js", {
   updateRedisLine: async (sme, file, line) => calls.redis_set.push({ sme, file, line }),
 });
 stub("utils/logger/log.js", [async (type, run_log, fn, tag, note) => calls.logs.push(JSON.parse(JSON.stringify(note)))]);
-stub("read/exec-tail-last-line.js", async () => tail_value);
 
 const Monitor = require("../Philips_MRI_Monitor");
 const { strip_nul } = Monitor;
@@ -47,19 +45,26 @@ test("strip_nul: removes every NUL, leaves the rest", () => {
   assert.strictEqual(strip_nul(""), "");
 });
 
-test("get_last_monitor_line: no NUL in the log notes or the cached line", async () => {
+test("last_anchor_line: the last non-blank line with a device time, NULs stripped; null when none", () => {
+  const { last_anchor_line } = Monitor;
+  assert.strictEqual(last_anchor_line(`x\n${LINE}\n${NUL.repeat(4)}2026-12-09\t21:23:00\t0\t00000\t 4.3\n\n`), "2026-12-09\t21:23:00\t0\t00000\t 4.3");
+  assert.strictEqual(last_anchor_line(`${LINE}\nno time here\n`), LINE);
+  assert.strictEqual(last_anchor_line("no time\n\n"), null);
+  assert.strictEqual(last_anchor_line(undefined), null);
+});
+
+// Codex MRI round 2 P1.4: the cached and tail lines are device lines; notes carry lengths and flags only
+test("notes never carry the cached line, the anchor's line or the line written to the cache", async () => {
   reset();
-  tail_value = NUL.repeat(72) + LINE;
+  const MARK = "SYNTHETIC_MARKER_TEXT";
   const m = new Monitor("job", { id: "SME00000" }, "run");
-  const restore = quiet();
-  try {
-    await m.get_last_monitor_line("/x/monitor_magnet_quench.dat", "monitor_magnet_quench.dat");
-  } finally {
-    restore();
-  }
-  assert.deepStrictEqual(calls.redis_set, [{ sme: "SME00000", file: "monitor_magnet_quench.dat", line: LINE }]);
-  assert.ok(calls.logs.length >= 2);
-  assert.ok(!calls.logs.some(has_nul), "a log note carries a NUL");
+  redis_value = `${LINE} ${MARK}`;
+  assert.strictEqual(await m.get_redis_line({ file_name: "f.dat" }), "2026-12-09\t21:22:27");
+  redis_value = `no time ${MARK}`;
+  assert.strictEqual(await m.get_redis_line({ file_name: "f.dat" }), null);
+  await m.update_redis_monitor_line("f.dat", `${LINE} ${MARK}`);
+  assert.ok(!JSON.stringify(calls.logs).includes(MARK), "a note carries device text");
+  assert.ok(calls.logs.length >= 4);
 });
 
 test("get_redis_line: an old cached value with NUL logs clean and still yields its datetime", async () => {

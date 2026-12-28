@@ -10,6 +10,11 @@
 //               back to the name before it, and the next capture reads it again (the extract dedupes content);
 //   stopped     ANY operational failure (read, date helper, mapping, SQL build, insert, cache write): E note, the
 //               loop stops, the cache stays on the last stored file, and the next capture retries the file.
+//   waiting     a file not yet settled: changed in the last SETTLE_MS, or changed while it was read. The loop stops
+//               there (later names wait too) and the next capture takes it (Codex MRI round 2 P1.2: a file still
+//               being written, even at zero bytes, used to be stored in part or rejected as empty, and passed).
+// Before any file: the system's time zone must be one Luxon knows. An unknown zone made every valid record undated,
+// so each file was rejected as bad input and passed (P1.2); now the capture reads nothing and logs an E note.
 // A file without a header is stored with NULL header fields (the columns are nullable): its records are not lost.
 // Records without a device time inside an otherwise good file are dropped and counted (one W note per file).
 // Notes are fresh objects (the logger keeps references until it serialises) and carry counts and device times only:
@@ -26,7 +31,10 @@ const { pg_column_sets: pg_cs } = require("../../../utils/db/sql/pg-helpers_hhm"
 const { dt_now } = require("../../../util/dates");
 const safe_error = require("../../../util/safe_error");
 
+const { IANAZone } = require("luxon");
+
 const MAX_FILES_PER_CAPTURE = 50;
+const SETTLE_MS = 10 * 60 * 1000; // a file is read once it has not changed for this long
 const LAST_MOD_PATH = "./read/sh/get_dir_last_mod.sh";
 const HEADER_KEYS = ["system_reference_number", "hospital_name", "serial_number_magnet", "serial_number_meu"];
 const TIME_KEYS = ["lineno", "year", "mo", "dy", "hr", "mn", "ss", "hs"];
@@ -75,6 +83,13 @@ async function run_rmmu(System, kind) {
       return;
     }
 
+    // the zone generateDateTime uses (it defaults a missing one to America/New_York)
+    const zone = System.sysConfigData.time_zone_id || "America/New_York";
+    if (!IANAZone.isValidZone(zone)) {
+      await log(System.E, System.cat, { ...base(), message: "The system's time zone is not a valid IANA zone; nothing read this capture" });
+      return;
+    }
+
     await System.get_last_file_parsed(K.cache);
     if (System.last_file_parsed === undefined) {
       // the Redis read failed (logged by the helper): reading from the start would replay every file
@@ -86,11 +101,26 @@ async function run_rmmu(System, kind) {
     const todo = sel.files.slice(0, MAX_FILES_PER_CAPTURE);
     if (sel.files.length > todo.length) await log(System.I, System.det, { ...base(), message: "File limit per capture reached; the rest waits", files_this_capture: todo.length, files_waiting: sel.files.length - todo.length });
 
-    const done = { stored: 0, rejected: 0, rows: 0 };
+    const done = { stored: 0, rejected: 0, empty: 0, rows: 0, waiting: 0 };
     for (const file of todo) {
-      let step = "read";
+      let step = "stat";
       try {
-        const text = (await fsp.readFile(`${System.directory_path}/${file}`)).toString();
+        const file_path = `${System.directory_path}/${file}`;
+        const before = await fsp.stat(file_path);
+        if (Date.now() - before.mtimeMs < SETTLE_MS) {
+          await log(System.I, System.det, { ...base(), file, message: "File changed recently; it and later files wait for the next capture" });
+          done.waiting = todo.length - done.stored - done.rejected;
+          break;
+        }
+        step = "read";
+        const buf = await fsp.readFile(file_path);
+        const after = await fsp.stat(file_path);
+        if (after.size !== buf.length || after.mtimeMs !== before.mtimeMs) {
+          await log(System.I, System.det, { ...base(), file, message: "File changed while read; it and later files wait for the next capture" });
+          done.waiting = todo.length - done.stored - done.rejected;
+          break;
+        }
+        const text = buf.toString();
         step = "parse";
         const p = parse_file(text, parsers);
         const reject = async (reason, extra = {}) => {
@@ -99,12 +129,8 @@ async function run_rmmu(System, kind) {
           if (!(await System.cache_last_file_name(file, K.cache))) throw Object.assign(new Error("cache write failed"), { code: "ECACHE" });
           done.rejected++;
         };
-        if (p.lines === 0) {
-          await log(System.I, System.det, { ...base(), file, message: "Empty file; passed", lines: 0, matched: 0 });
-          step = "cache";
-          if (!(await System.cache_last_file_name(file, K.cache))) throw Object.assign(new Error("cache write failed"), { code: "ECACHE" });
-          continue;
-        }
+        // settled and empty: rejected like any other bad input (a W note, counted)
+        if (p.lines === 0) { await reject("empty"); done.empty++; continue; }
         if (p.records.length === 0) { await reject("no_records"); continue; }
 
         step = "date";
@@ -148,4 +174,4 @@ async function run_rmmu(System, kind) {
   }
 }
 
-module.exports = { run_rmmu, files_after, parse_file, time_ref, KINDS, MAX_FILES_PER_CAPTURE };
+module.exports = { run_rmmu, files_after, parse_file, time_ref, KINDS, MAX_FILES_PER_CAPTURE, SETTLE_MS };

@@ -13,15 +13,19 @@
 //       READ-ONLY. The stored rows of the capture groups in [from, to) against the independent SQL.
 //   node insight/philips_mri/cli.js reconcile [--from ISO] [--apply]
 //       READ-ONLY without --apply: the groups captured since --from (default: the earlier of 3 days ago and one day
-//       before the last successful reconcile --apply) whose source (rows, max id) differs from their captures row.
-//       With --apply (confirmation as above): re-reads them; the watermark doesn't move.
+//       before the last successful continuous reconcile --apply; before the first, the backfill's fresh_from) whose
+//       source (rows, max id) differs from their captures row. With --apply (confirmation as above): re-reads them;
+//       the watermark doesn't move; refused before the start watermark. --from --apply is a manual repair: it does
+//       not move the continuous checkpoint.
 //   node insight/philips_mri/cli.js backfill --from DATE --to DATE [--apply [--days N] [--pause-ms N]]
 //       The throttled first fill (plan §9.4), capture days [from, to). READ-ONLY without --apply: the days left after
 //       the backfill's progress row. With --apply (confirmation as above): day by day, batches of 100,000 rows with a
-//       pause between (default 2000 ms); --days stops after N days. Resumes where a stopped run ended.
+//       pause between (default 2000 ms); --days stops after N days. Resumes where a stopped run ended; the progress
+//       is one contiguous run, so a later run must give the same --from.
 //   node insight/philips_mri/cli.js start-watermark --to DATE [--apply]
 //       READ-ONLY without --apply: the watermark the regular extract would start from after a backfill through the
-//       day before --to. With --apply: writes it; refused while the extract already has one or the backfill is short.
+//       day before --to. With --apply: writes it; refused while the extract already has one, while the backfill does
+//       not run contiguously from 2026-07-01 to the day before --to, or when the watermark would be 0.
 //   node insight/philips_mri/cli.js derive [--apply [--full]]
 //       MRI-3 (plan §10). Without --apply: the REHEARSAL, one transaction rolled back (full rebuild twice, the
 //       pending-days path, derive-verify on the uncommitted rows); asks for the database name. With --apply
@@ -42,8 +46,17 @@ const readline = require("readline");
 
 const ISO = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/;
 // -> the instant as UTC ISO; a date alone is UTC midnight (JS and SQL then read it the same way)
+// Calendar parts are checked before converting (Codex MRI round 2 P3-3): Date rolled 2026-02-30 over to 03-02.
 const utc = (k, v) => {
   if (!ISO.test(v)) throw new Error(`${k} needs an ISO date, or a time with a zone (Z or +hh:mm)`);
+  const [y, mo, day] = v.slice(0, 10).split("-").map(Number);
+  const cal = new Date(Date.UTC(y, mo - 1, day));
+  if (cal.getUTCFullYear() !== y || cal.getUTCMonth() !== mo - 1 || cal.getUTCDate() !== day) throw new Error(`${k}: ${v.slice(0, 10)} is not a calendar date`);
+  const tm = /T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(v);
+  const zone = /([+-])(\d{2}):(\d{2})$/.exec(v);
+  if ((tm && (Number(tm[1]) > 23 || Number(tm[2]) > 59 || Number(tm[3] || 0) > 59)) || (zone && (Number(zone[2]) > 14 || Number(zone[3]) > 59))) {
+    throw new Error(`${k}: not a valid time`);
+  }
   const d = new Date(/T/.test(v) ? v : `${v}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) throw new Error(`${k}: not a valid time`);
   return d.toISOString();
@@ -116,11 +129,11 @@ async function dry_run(db, pgp, { from, to, system = null, log = () => {} }) {
     const t0 = Date.now();
     const r = await run_dry(c, { from, to, system, log });
     const t1 = Date.now();
-    const want = await V.expected(c, { from, to, system });
+    const want = await V.expected(c, { from, to, system, members: true });
     const by = {};
     for (const [k, v] of r.cells) { const m = k.split("|")[2]; by[m] = (by[m] || 0) + v.n; }
     return { range: { from, to, system }, groups: r.plan.groups, batches: r.plan.batches, ms: { extract: t1 - t0, sql: Date.now() - t1 }, stats: r.stats,
-      by_metric: by, ...report(V, r.cells, V.dry_severity(r.groups), r.groups.length, want) };
+      by_metric: by, ...report(V, r.cells, V.dry_severity(r.groups, want.members), r.groups.length, want) };
   });
 }
 
@@ -133,13 +146,13 @@ async function verify(db, pgp, { from, to, system = null }) {
   });
 }
 
-// cells and severity, with the scope verify does not cover stated (P2-4)
-function report(V, cells_got, sev_got, groups, want) {
+// cells and severity, with the scope verify does not cover stated (P2-4). sev: { compared, n_diffs, diffs } per
+// source row (Codex MRI round 2 P2-6).
+function report(V, cells_got, sev, groups, want) {
   const cells = V.compare(cells_got, want.cells);
-  const sev = V.severity(sev_got, want.ewf, groups);
   return {
     cells: { compared: cells.cells, n_diffs: cells.diffs.length, diffs: cells.diffs.slice(0, 30) },
-    severity: { groups: sev.groups, compared: sev.cells, n_diffs: sev.diffs.length, diffs: sev.diffs.slice(0, 30) },
+    severity: { groups, compared_rows: sev.compared, n_diffs: sev.n_diffs, diffs: sev.diffs.slice(0, 30) },
     unverified: cells.unverified,
   };
 }
@@ -233,16 +246,8 @@ async function main(argv) {
           for (const s of magnet_sources(a)) out.sources[s] = await M.apply_source(conn, L, s, { run_id, log });
           return out;
         }
-        const started_at = new Date();
-        const plan = await L.reconcile_plan(conn, { from: a.from, now: started_at });
-        let out = { preflight: pre, reconcile: plan };
-        if (plan.differ.length) {
-          const x = await L.extract_step(conn, { run_id, log, safe_message, groups_override: plan.differ });
-          out = { preflight: pre, reconcile: { ...plan, repaired: plan.differ.length - x.behind_groups, stats: x.stats } };
-        }
-        // the coverage a later reconcile starts from (P2-8); written only after a clean run
-        await conn.tx((t) => L.write_job(t, { job: L.RECONCILE_JOB, watermark_id: 0, run_id, started_at, status: "ok", stats: { since: plan.since, differ: plan.differ.length } }));
-        return out;
+        // continuous (no --from): the checkpoint a later reconcile starts from; --from: a manual repair, its own row
+        return { preflight: pre, reconcile: await L.reconcile_apply(conn, { from: a.from, run_id, log, safe_message }) };
       });
       print(r);
     } finally { await db.$pool.end(); }

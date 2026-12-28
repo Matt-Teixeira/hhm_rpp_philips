@@ -3,7 +3,6 @@ const {
   getRedisLine,
   updateRedisLine
 } = require("../redis/philips_monitoring");
-const exec_tail_last_line = require("../read/exec-tail-last-line");
 const exec_monitor_delta = require("../read/exec-monitor_delta");
 const execLastMod = require("../read/exec-file_last_mod");
 const [addLogEvent] = require("../utils/logger/log");
@@ -16,6 +15,19 @@ const {
 // reader of app_run_logs (jsonb refuses \u0000), so it is stripped before logging and before caching.
 // Parsing is unchanged: the delta is found from the datetime matched out of the cached line.
 const strip_nul = (s) => (typeof s === "string" ? s.replace(/\u0000/g, "") : s);
+
+// The device time get_redis_line matches out of a cached line (the delta's anchor).
+const ANCHOR = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\d+-[A-Z]+-\d{4}\s+(-)?\d+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d+/;
+
+// The line to cache after a read (Codex MRI round 2 P2.5): the last non-blank line OF THAT READ that carries a
+// device time. It used to be a separate `tail -1` after the insert, which cached a line appended in between, so the
+// next delta started after it and the line was never stored. null: the read has no such line (cache unchanged).
+function last_anchor_line(text) {
+  if (typeof text !== "string") return null;
+  const lines = strip_nul(text).split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) if (lines[i].trim() !== "" && ANCHOR.test(lines[i])) return lines[i];
+  return null;
+}
 
 class PHILIPS_MRI_MONITORING {
   constructor(job_id, sysConfigData, run_log) {
@@ -79,7 +91,8 @@ class PHILIPS_MRI_MONITORING {
       await getRedisLine(this.sme, file.file_name, this.run_log)
     );
 
-    note.last_line = last_line;
+    // The cached line is a device line: notes carry whether it exists, never its text (Codex MRI round 2 P1.4).
+    note.has_line = !!last_line;
     await addLogEvent(
       I,
       this.run_log,
@@ -91,19 +104,15 @@ class PHILIPS_MRI_MONITORING {
 
     if (last_line === null || last_line === "") return null;
 
-    const matched_last_line = last_line.match(
-      /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\d+-[A-Z]+-\d{4}\s+(-)?\d+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d+/
-    );
+    const matched_last_line = last_line.match(ANCHOR);
 
     if (!matched_last_line) {
       let note = {
         job_id: this.job_id,
         sme: this.sme,
         file: file.file_name,
-        message: "last_line is null. Need to mod regex",
-        re: /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\d+-[A-Z]+-\d{4}\s+(-)?\d+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d+/,
-        last_line,
-        matched_last_line
+        message: "No device time in the cached line; reading the whole file",
+        line_length: last_line.length
       };
       await addLogEvent(
         W,
@@ -119,53 +128,13 @@ class PHILIPS_MRI_MONITORING {
     return matched_last_line[0];
   }
 
-  async get_last_monitor_line(complete_file_path, file_name) {
-    let note = {
-      job_id: this.job_id,
-      sme: this.sme,
-      file: file_name
-    };
-    try {
-      const last_line = strip_nul(
-        await exec_tail_last_line(this.exec_tail_path, complete_file_path)
-      );
-
-      console.log("\nLAST LINE IN FILE TO SAVE TO REDIS");
-      console.log(last_line);
-
-      note.last_line = last_line;
-      await addLogEvent(
-        I,
-        this.run_log,
-        "PHILIPS_MRI_MONITORING: get_last_monitor_line",
-        det,
-        note,
-        null
-      );
-
-      console.log("\nfile_name");
-      console.log(file_name);
-      await this.update_redis_monitor_line(file_name, last_line);
-    } catch (error) {
-      console.log(error);
-      await addLogEvent(
-        E,
-        this.run_log,
-        "PHILIPS_MRI_MONITORING: get_last_monitor_line",
-        cat,
-        note,
-        error
-      );
-    }
-  }
-
   async update_redis_monitor_line(file_name, line) {
     line = strip_nul(line);
     let note = {
       job_id: this.job_id,
       sme: this.sme,
       file: file_name,
-      line
+      line_length: typeof line === "string" ? line.length : null
     };
     try {
       await addLogEvent(
@@ -194,8 +163,7 @@ class PHILIPS_MRI_MONITORING {
     let note = {
       job_id: this.job_id,
       sme: this.sme,
-      file: complete_file_path,
-      last_line
+      file: complete_file_path
     };
 
     try {
@@ -225,7 +193,7 @@ class PHILIPS_MRI_MONITORING {
           this.run_log,
           "PHILIPS_MRI_MONITORING: get_monitor_delta",
           det,
-          { job_id: this.job_id, sme: this.sme, file: complete_file_path, last_line,
+          { job_id: this.job_id, sme: this.sme, file: complete_file_path,
             message: "Cached line not found in the file (rotated, replaced or scrolled out): reading the whole file" },
           null
         );
@@ -273,5 +241,6 @@ class PHILIPS_MRI_MONITORING {
 
 module.exports = PHILIPS_MRI_MONITORING;
 module.exports.strip_nul = strip_nul;
+module.exports.last_anchor_line = last_anchor_line;
 
 // grep -P -na "2023-01-03\t15:38:35\t0\t00000\t " monitor_magnet_quench.dat | cut -d : -f 1

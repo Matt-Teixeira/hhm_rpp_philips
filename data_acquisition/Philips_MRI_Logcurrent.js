@@ -4,7 +4,6 @@ const readline = require("readline");
 const {
   getRedisFileSize,
   getCurrentFileSize,
-  updateRedisFileSize,
   setRedisFileSize,
 } = require("../redis/redisHelpers");
 const execLastMod = require("../read/exec-file_last_mod");
@@ -164,6 +163,10 @@ class PHILIPS_MRI_LOGCURRENT extends System {
     );
   }
 
+  // Stores read_upto, the offset after the last complete line this capture consumed (Codex MRI-1-2 P3.1). Nothing
+  // complete read (read_upto null: a delta that is all one unfinished line, a short file after a rotation, no read
+  // at all) is a no-op: the cached offset stays where it was (Codex MRI round 2 P1.1). It used to fall back to a
+  // fresh stat and acknowledge the unfinished record, so the next capture started inside it.
   async updateRedisFileSize() {
     let note = {
       job_id: this.job_id,
@@ -171,18 +174,13 @@ class PHILIPS_MRI_LOGCURRENT extends System {
       file: this.file_config.file_name,
     };
     try {
-      if (Number.isFinite(this.read_upto)) {
-        // the same key and meaning as before (bytes of the file already parsed), now the exact offset read
-        await setRedisFileSize(this.sme, this.file_config.file_name, this.read_upto, this.run_log);
+      if (!Number.isFinite(this.read_upto)) {
+        note.message = "No complete line read; the cached offset stays";
+        await this.addLogEvent(this.I, this.run_log, "PHILIPS_MRI_LOGCURRENT: updateRedisFileSize", this.det, note, null);
         return;
       }
-      await updateRedisFileSize(
-        this.sme,
-        this.updateSizePath,
-        this.sysConfigData.debian_server_path,
-        this.file_config.file_name,
-        this.run_log
-      );
+      // the same key and meaning as before (bytes of the file already parsed), now the exact offset read
+      await setRedisFileSize(this.sme, this.file_config.file_name, this.read_upto, this.run_log);
     } catch (error) {
       console.log(error);
       this.addLogEvent(
@@ -304,8 +302,12 @@ class PHILIPS_MRI_LOGCURRENT extends System {
 
   // Streams [start, end) of the file and yields its complete lines (a full read can be 200+ MB a day: no whole-file
   // buffer). file_data is an async iterable (the jobs read it with `for await`); read_upto is set when it ends, to the
-  // offset after the last newline, so a line still being written is read next time. No complete line: read_upto
-  // stays null and nothing is acknowledged. Lines split as before: CRLF, LF or a bare CR.
+  // offset after the last line end consumed, so a line still being written is read next time. No complete line:
+  // read_upto stays null and nothing is acknowledged.
+  // Line ends (Codex MRI round 2 P2.4): CRLF, LF or a bare CR, each found on its own (a CR-only file used to grow in
+  // memory with no line yielded). A CR that is the last byte of a chunk may be half of a CRLF: it waits for the next
+  // chunk. A CR that is the last byte of the range ends its line (the record is complete); if the writer's LF follows
+  // later, the next capture reads it as an empty line, which every parser skips.
   async readRange(start, end, note) {
     this.file_data = null;
     this.read_upto = null;
@@ -314,21 +316,30 @@ class PHILIPS_MRI_LOGCURRENT extends System {
     this.file_data = (async function* () {
       const stream = fs.createReadStream(self.complete_file_path, { start, end: end - 1 });
       let carry = Buffer.alloc(0);
-      let consumed = 0; // bytes up to and including the last newline yielded
+      let consumed = 0; // bytes up to and including the last line end consumed
       let total = 0;
       for await (const chunk of stream) {
         total += chunk.length;
         const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
         let from = 0;
-        let nl;
-        while ((nl = buf.indexOf(0x0a, from)) >= 0) {
-          let line = buf.subarray(from, nl);
-          if (line.length && line[line.length - 1] === 0x0d) line = line.subarray(0, line.length - 1);
-          for (const part of line.toString().split("\r")) yield part;
-          consumed += nl + 1 - from;
-          from = nl + 1;
+        let lf = buf.indexOf(0x0a, from);
+        let cr = buf.indexOf(0x0d, from);
+        while (lf >= 0 || cr >= 0) {
+          let t, len;
+          if (cr < 0 || (lf >= 0 && lf < cr)) { t = lf; len = 1; }
+          else if (cr + 1 < buf.length) { t = cr; len = buf[cr + 1] === 0x0a ? 2 : 1; }
+          else break; // a CR as the chunk's last byte: decided with the next chunk, or at the end
+          yield buf.subarray(from, t).toString();
+          consumed += t + len - from;
+          from = t + len;
+          if (lf >= 0 && lf < from) lf = buf.indexOf(0x0a, from);
+          if (cr >= 0 && cr < from) cr = buf.indexOf(0x0d, from);
         }
         carry = Buffer.from(buf.subarray(from));
+      }
+      if (carry.length && carry[carry.length - 1] === 0x0d) { // the range ends on a bare CR: that line is complete
+        yield carry.subarray(0, carry.length - 1).toString();
+        consumed += carry.length;
       }
       if (consumed > 0) self.read_upto = start + consumed;
       else {

@@ -6,17 +6,21 @@
 //             and the named metrics through RULES_SQL, an independent wording of the rule order on the raw line
 //             (first match wins, as rules.js). Every key either side holds is compared; a stored metric that verify
 //             does not know is a difference.
-//   severity  per capture group x event type x closed subsystem: the in-range E / W / F rows = the severity facts
-//             of that type (E -> pmr.error, W -> pmr.warning, F -> pmr.fatal) + the extract's E / W / F skips
-//             (captures.skipped.ewf), and no source row holds two severity facts.
+//   severity  per SOURCE ROW (Codex MRI round 2 P2-6): the SQL decides which in-range E / W / F rows hold a severity
+//             fact (their first rule is not one of NO_SEVERITY) and of which type and closed subsystem, on which device
+//             day; the extract's severity facts must be exactly those rows, one fact each. It used to compare counts
+//             with the extract's own skip counts added in, so a fact removed with its skip count raised, or a fact on
+//             another source row, passed. The skip counts are no longer trusted.
 // NOT verified here, by design (reported as `unverified`): which family a severity fact carries within its
 // subsystem (that needs the mask; rules.test.js and the mapping evidence cover it). RULES_SQL approximates the
 // mask where a rule's word sits after a patient keyword, inside quotes or past 120 characters: such a line would
 // show as a difference, never pass silently.
 // Shared with the extract on purpose: the subsystem allow-list (reviewed data, not logic). The facts range is
-// pinned here, independently of extract.js (test: verify.test.js).
-// Output: counts, system ids, metric keys and closed dims only.
+// pinned here, independently of extract.js (test: verify.test.js). Reports go through vocab.js redaction (output
+// only: what a difference prints, never what is compared).
+// Output: counts, system ids, metric keys, closed dims, capture times and source ids only.
 const SUBSYSTEMS = require("./allow_subsystems");
+const { redact_cell_key, safe_system } = require("./vocab");
 
 const HISTORY_START = "2026-07-01"; // migration 013's first facts partition
 const PART_END = "2029-01-01";      // the end of 013's partitions
@@ -89,29 +93,53 @@ const TRACE_SQL = `
   SELECT system_id, host_date::text AS day, ${ET} AS et, ${SUB} AS sub, count(*)::bigint AS n
   FROM log.philips_mri_logcurrent WHERE ${WIN} AND ${RANGE} AND ${ET} IN ('I', 'S')
   GROUP BY 1, 2, 3, 4`;
-const EWF_SQL = `
-  SELECT system_id, ${G("capture_datetime")} AS g, ${ET} AS et, ${SUB} AS sub, count(*)::bigint AS n
-  FROM log.philips_mri_logcurrent WHERE ${WIN} AND ${RANGE} AND ${EWF_ROW}
-  GROUP BY 1, 2, 3, 4`;
+// The rules that take an E / W / F row WITHOUT a severity fact (codes plan §4: wrapped lines, dumps, the ignore list,
+// console echo, crash-dump lines). Every other rule an E / W / F row can reach keeps one (named facts are counted as
+// E / W / F too, and 'ewf' takes the rest).
+const NO_SEVERITY = Object.freeze(new Set(["continuation", "dicom_dump", "ignore", "vx_console", "mpex_dump"]));
+const SEV_KS = RULES_SQL.map(([id], k) => [id, k]).filter(([id], k) => k <= RULES_SQL.findIndex(([x]) => x === "ewf") && !NO_SEVERITY.has(id)).map(([, k]) => k);
+// One row per source row that must hold a severity fact: its group, id, device day, metric and closed subsystem.
+const SEV_MEMBERS_SQL = `
+  SELECT system_id, ${G("capture_datetime")} AS g, id::text AS source_id, host_date::text AS day,
+         CASE ${ET} WHEN 'E' THEN 'pmr.error' WHEN 'W' THEN 'pmr.warning' ELSE 'pmr.fatal' END AS metric, ${SUB} AS sub
+  FROM log.philips_mri_logcurrent WHERE ${WIN} AND ${RANGE} AND ${EWF_ROW} AND (${FIRST}) IN (${SEV_KS.join(", ")})`;
+// The stored side, compared in the database (a window can hold millions of rows): every source row on either side,
+// with what is wrong. Only ids, capture times and fixed words leave the database.
+const SEV_STORED_SQL = `
+  WITH want AS (${SEV_MEMBERS_SQL}),
+  got AS (
+    SELECT system_id, ${G("source_capture_datetime")} AS g, source_id::text AS source_id, count(*) AS n,
+           min(metric_key || '|' || split_part(dim, '|', 1) || '|' || host_local::date::text) AS v
+    FROM insight.philips_mri_facts
+    WHERE source_capture_datetime >= $1::timestamptz AND source_capture_datetime < $2::timestamptz AND ($3::text IS NULL OR system_id = $3)
+      AND metric_key IN ('pmr.error', 'pmr.warning', 'pmr.fatal')
+    GROUP BY 1, 2, 3),
+  j AS (
+    SELECT coalesce(w.system_id, x.system_id) AS system_id, coalesce(w.g, x.g) AS g, coalesce(w.source_id, x.source_id) AS source_id,
+           CASE WHEN x.source_id IS NULL THEN 'missing' WHEN w.source_id IS NULL THEN 'unexpected' WHEN x.n > 1 THEN 'two or more'
+                WHEN w.metric || '|' || w.sub || '|' || w.day <> x.v THEN 'differs' END AS why
+    FROM want w FULL JOIN got x ON x.system_id = w.system_id AND x.g = w.g AND x.source_id = w.source_id)
+  SELECT (SELECT count(*) FROM j)::bigint AS compared, (SELECT count(*) FROM j WHERE why IS NOT NULL)::bigint AS n_diffs,
+         coalesce((SELECT json_agg(d) FROM (SELECT system_id, g, source_id, why FROM j WHERE why IS NOT NULL ORDER BY 1, 2, 3 LIMIT 30) d), '[]'::json) AS sample`;
 
 const SEV_ET = Object.freeze({ "pmr.error": "E", "pmr.warning": "W", "pmr.fatal": "F" });
 const isSev = (m) => Object.prototype.hasOwnProperty.call(SEV_ET, m);
 const KNOWN = new Set(["pmr.trace", ...NAMED.map((r) => r.metric)]);
 
-// -> { cells: Map 'system|day|metric|dim' -> { n, max }, ewf: Map 'system|g|et|sub' -> n }
-async function expected(c, { from, to, system = null }) {
+// -> { cells: Map 'system|day|metric|dim' -> { n, max }, members: [SEV_MEMBERS_SQL rows] (only with members: true, the
+// dry run; the stored check compares in SQL) }
+async function expected(c, { from, to, system = null, members = false }) {
   const p = [from, to, system, [...SUBSYSTEMS]];
   const cells = new Map();
   const put = (k, n, max = null) => { if (Number(n) > 0) cells.set(k, { n: Number(n), max: max === null || max === undefined ? null : Number(max) }); };
   for (const r of await c.any(NAMED_SQL, p)) for (const x of NAMED) put(`${r.system_id}|${r.day}|${x.metric}|${x.dim}`, r[`n${x.k}`], x.shape ? r[`m${x.k}`] : null);
   for (const r of await c.any(TRACE_SQL, p)) put(`${r.system_id}|${r.day}|pmr.trace|${r.et}|${r.sub}`, r.n);
-  const ewf = new Map((await c.any(EWF_SQL, p)).map((r) => [`${r.system_id}|${r.g}|${r.et}|${r.sub}`, Number(r.n)]));
-  return { cells, ewf };
+  return { cells, members: members ? await c.any(SEV_MEMBERS_SQL, p) : null };
 }
 
 // got: Map 'system|day|metric|dim' -> { n, max } (the extract's); want: expected().cells. Every key of both sides:
 // severity keys go to the severity check (their family split counted as unverified), a metric verify does not know
-// is a difference.
+// is a difference. Keys in the report are redacted (vocab.js).
 function compare(got, want) {
   const diffs = [];
   const unverified = { severity_family_facts: 0 };
@@ -119,47 +147,44 @@ function compare(got, want) {
   for (const [k, v] of got) {
     const m = k.split("|")[2];
     if (isSev(m)) { unverified.severity_family_facts += v.n; continue; }
-    if (!KNOWN.has(m)) { diffs.push({ key: k, extract: v, sql: null, why: "metric not verified" }); continue; }
+    if (!KNOWN.has(m)) { diffs.push({ key: redact_cell_key(k), extract: v, sql: null, why: "metric not verified" }); continue; }
     keys.add(k);
   }
   for (const k of [...keys].sort()) {
     const a = got.get(k) || { n: 0, max: null };
     const b = want.get(k) || { n: 0, max: null };
     const same_max = a.max === b.max || (a.max !== null && b.max !== null && Math.abs(a.max - b.max) < 1e-9);
-    if (a.n !== b.n || !same_max) diffs.push({ key: k, extract: a, sql: b });
+    if (a.n !== b.n || !same_max) diffs.push({ key: redact_cell_key(k), extract: a, sql: b });
   }
   return { cells: keys.size, diffs, unverified };
 }
 
-// The extract side of the severity check, from facts [{ system_id, source_capture_datetime, source_id, metric_key, dim }]
-// and captures [{ system_id, capture_datetime, skipped: { ewf: { 'E|sub': n } } }].
-// -> { cells: Map 'system|g|et|sub' -> n, multi: [source keys with 2+ severity facts] }
-function severity_side(facts, captures) {
-  const cells = new Map();
-  const per_source = new Map();
-  const add = (k, n) => cells.set(k, (cells.get(k) || 0) + n);
+// The severity check in memory (the dry run). facts: the extract's [{ system_id, source_capture_datetime, source_id,
+// metric_key, dim, host_local }]; want: SEV_MEMBERS_SQL rows. -> { compared, diffs: [{ system_id, g, source_id, why }] }
+function severity_members(facts, want, limit = 30) {
+  const got = new Map();
   for (const f of facts) {
     if (!isSev(f.metric_key)) continue;
-    add(`${f.system_id}|${f.source_capture_datetime}|${SEV_ET[f.metric_key]}|${f.dim.split("|", 1)[0]}`, 1);
-    const s = `${f.system_id}|${f.source_capture_datetime}|${f.source_id}`;
-    per_source.set(s, (per_source.get(s) || 0) + 1);
+    const k = `${f.system_id}|${f.source_capture_datetime}|${f.source_id}`;
+    const v = `${f.metric_key}|${String(f.dim).split("|", 1)[0]}|${String(f.host_local).slice(0, 10)}`;
+    const x = got.get(k);
+    if (x) x.n++; else got.set(k, { n: 1, v });
   }
-  for (const c of captures) for (const [k, n] of Object.entries((c.skipped && c.skipped.ewf) || {})) add(`${c.system_id}|${c.capture_datetime}|${k}`, Number(n));
-  return { cells, multi: [...per_source].filter(([, n]) => n > 1).map(([k]) => k) };
-}
-
-// got: severity_side(); want: expected().ewf; groups: the number of capture groups compared.
-function severity(got, want, groups) {
+  const w = new Map(want.map((r) => [`${r.system_id}|${r.g}|${r.source_id}`, `${r.metric}|${r.sub}|${r.day}`]));
   const diffs = [];
-  for (const k of [...new Set([...got.cells.keys(), ...want.keys()])].sort()) {
-    const a = got.cells.get(k) || 0, b = want.get(k) || 0;
-    if (a !== b) diffs.push({ key: k, extract: a, sql: b });
+  let n_diffs = 0;
+  const keys = [...new Set([...got.keys(), ...w.keys()])].sort();
+  for (const k of keys) {
+    const a = got.get(k), b = w.get(k);
+    const why = !a ? "missing" : b === undefined ? "unexpected" : a.n > 1 ? "two or more" : a.v !== b ? "differs" : null;
+    if (!why) continue;
+    n_diffs++;
+    if (diffs.length < limit) { const [system_id, g, source_id] = k.split("|"); diffs.push({ system_id: safe_system(system_id), g, source_id, why }); }
   }
-  for (const s of got.multi) diffs.push({ key: s, why: "a source row with 2+ severity facts" });
-  return { groups, cells: got.cells.size, diffs };
+  return { compared: keys.length, n_diffs, diffs };
 }
 
-// The stored side for a capture window: cells from facts + tallies; severity from facts + captures.
+// The stored side for a capture window: cells from facts + tallies; severity compared in SQL.
 async function stored(c, { from, to, system = null }) {
   const p = [from, to, system];
   const W = "WHERE source_capture_datetime >= $1::timestamptz AND source_capture_datetime < $2::timestamptz AND ($3::text IS NULL OR system_id = $3)";
@@ -170,20 +195,20 @@ async function stored(c, { from, to, system = null }) {
   for (const r of await c.any(`SELECT system_id, local_day::text AS day, metric_key, dim, sum(n)::bigint AS n FROM insight.philips_mri_tallies
                                WHERE capture_datetime >= $1::timestamptz AND capture_datetime < $2::timestamptz AND ($3::text IS NULL OR system_id = $3)
                                GROUP BY 1, 2, 3, 4`, p)) add(`${r.system_id}|${r.day}|${r.metric_key}|${r.dim}`, r.n, null);
-  const captures = await c.any(`SELECT system_id, ${G("capture_datetime")} AS capture_datetime, skipped FROM insight.philips_mri_captures
+  const g = await c.one(`SELECT count(*)::int AS n FROM insight.philips_mri_captures
     WHERE capture_datetime >= $1::timestamptz AND capture_datetime < $2::timestamptz AND ($3::text IS NULL OR system_id = $3)`, p);
-  const sev = await c.any(`SELECT system_id, ${G("source_capture_datetime")} AS source_capture_datetime, source_id::text AS source_id, metric_key, dim
-    FROM insight.philips_mri_facts ${W} AND metric_key IN ('pmr.error', 'pmr.warning', 'pmr.fatal')`, p);
-  return { cells, groups: captures.length, severity: severity_side(sev, captures) };
+  const sv = await c.one(SEV_STORED_SQL, [from, to, system, [...SUBSYSTEMS]]);
+  const sample = (sv.sample || []).map((d) => ({ system_id: safe_system(d.system_id), g: d.g, source_id: d.source_id, why: d.why }));
+  return { cells, groups: g.n, severity: { compared: Number(sv.compared), n_diffs: Number(sv.n_diffs), diffs: sample } };
 }
 
-// The dry run's side, from its memory store.
-const dry_severity = (groups) => severity_side(groups.flatMap((b) => b.facts), groups.map((b) => b.capture));
+// The dry run's severity check, from its memory store.
+const dry_severity = (groups, want) => severity_members(groups.flatMap((b) => b.facts), want);
 
 // The exit status of a comparison (Codex MRI-1/2 P2-5): clean only when both checks have no difference.
 const clean = (r) => r.cells.n_diffs === 0 && r.severity.n_diffs === 0;
 
 module.exports = {
-  expected, compare, severity_side, severity, stored, dry_severity, clean,
-  RULES_SQL, NAMED, NAMED_SQL, TRACE_SQL, EWF_SQL, HISTORY_START, PART_END, KNOWN, SEV_ET,
+  expected, compare, severity_members, stored, dry_severity, clean,
+  RULES_SQL, NAMED, NAMED_SQL, TRACE_SQL, SEV_MEMBERS_SQL, SEV_STORED_SQL, NO_SEVERITY, SEV_KS, HISTORY_START, PART_END, KNOWN, SEV_ET,
 };

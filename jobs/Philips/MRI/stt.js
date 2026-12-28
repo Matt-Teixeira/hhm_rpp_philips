@@ -14,12 +14,15 @@ const safe_error = require("../../../util/safe_error");
 
 // Run-log notes never carry a line or its raw groups (PLAN-PHILIPS-MRI-INSIGHTS.md §7; Codex MRI-1-2 P1.2): a
 // rejected line can be anything. A note names a row by validated fields only.
+// header_2 only when it is a reviewed STT key (insight/philips_mri/stt_keys.js), else "other": a shape test let any
+// word through (Codex MRI round 2 P1.4).
+const STT_KEYS = require("../../../insight/philips_mri/stt_keys");
 const shaped = (v, re) => (typeof v === "string" && re.test(v) ? v : null);
 const stt_ref = (g) =>
   g && {
     host_date: shaped(g.host_date, /^\d{2}-[A-Z]{3}-\d{4}$/),
     host_time: shaped(g.host_time, /^\d{1,2}:\d{2}:\d{2}\.\d{1,4}$/),
-    header_2: shaped(g.header_2, /^[A-Za-z0-9_]{1,40}$/) || "?"
+    header_2: typeof g.header_2 === "string" && STT_KEYS.has(g.header_2) ? g.header_2 : "other"
   };
 
 async function stt_parser(file_config, System) {

@@ -59,31 +59,58 @@ test("RULES_SQL keeps rules.js's order (first match wins), one entry per rule, t
   for (const [id, , , f] of tail) assert.ok(f({ et: "I", sub: "x", fam: "y", t: "", g: "" }).every((x) => R.WATCH.has(x.metric)), id);
 });
 
-const fact = (src, metric, dim, g = "g1", sys = "S") => ({ system_id: sys, source_capture_datetime: g, source_id: String(src), metric_key: metric, dim });
-const cap = (ewf, g = "g1", sys = "S") => ({ system_id: sys, capture_datetime: g, skipped: { ignore: 1, ewf } });
+const fact = (src, metric, dim, g = "g1", sys = "S", day = "2026-12-28") => ({ system_id: sys, source_capture_datetime: g, source_id: String(src), metric_key: metric, dim, host_local: `${day}T10:00:00.00` });
+const member = (src, metric, sub, g = "g1", sys = "S", day = "2026-12-28") => ({ system_id: sys, g, source_id: String(src), metric, sub, day });
 
-test("Codex P2-4: severity per group x type x subsystem, and one severity fact per source row", () => {
+// Codex MRI round 2 P2-6: per source row, not counts plus the extract's own skip counts
+test("severity per source row: exactly the rows the SQL names, one fact each, the right type, subsystem and day", () => {
   const facts = [fact(1, "pmr.error", "scu|Worklist:"), fact(1, "pmr.connectivity", "worklist"), fact(2, "pmr.warning", "scanner|other"),
     fact(3, "pmr.fatal", "scanner|SUSPEND_MONITOR(DUMP)")];
-  const caps = [cap({ "E|scu": 2, "F|scanner": 4 })];
-  const want = new Map([["S|g1|E|scu", 3], ["S|g1|W|scanner", 1], ["S|g1|F|scanner", 5]]);
-  assert.deepStrictEqual(V.severity(V.severity_side(facts, caps), want, 1).diffs, []);
+  const want = [member(1, "pmr.error", "scu"), member(2, "pmr.warning", "scanner"), member(3, "pmr.fatal", "scanner")];
+  assert.deepStrictEqual(V.severity_members(facts, want), { compared: 3, n_diffs: 0, diffs: [] });
   const bad = [
-    // Codex: the connectivity fact gone and the error replaced by a fatal in another family
-    [facts.filter((f) => f.metric_key !== "pmr.connectivity").map((f) => (f.source_id === "1" ? { ...f, metric_key: "pmr.fatal", dim: "scu|other" } : f)), caps],
-    // a second severity fact on the same source, in another family (DISTINCT counting used to hide it)
-    [[...facts, fact(1, "pmr.error", "scu|other")], caps],
-    // a lost row
-    [facts.slice(1), caps],
-    // a fatal from an I row (no F row behind it)
-    [[...facts, fact(7, "pmr.fatal", "scanner|other")], caps],
-    // a skip counted under the wrong subsystem
-    [facts, [cap({ "E|other": 2, "F|scanner": 4 })]],
+    // a fact removed (its skip count raised would not matter: skips are no longer read)
+    [facts.filter((f) => f.source_id !== "2"), "missing"],
+    // the fact moved to an unrelated source row
+    [facts.map((f) => (f.source_id === "2" ? { ...f, source_id: "9" } : f)), "missing"],
+    // a second severity fact on the same source row, another family
+    [[...facts, fact(1, "pmr.error", "scu|other")], "two or more"],
+    // the type swapped
+    [facts.map((f) => (f.source_id === "3" ? { ...f, metric_key: "pmr.error" } : f)), "differs"],
+    // the subsystem swapped
+    [facts.map((f) => (f.source_id === "2" ? { ...f, dim: "other|other" } : f)), "differs"],
+    // the device day moved
+    [facts.map((f) => (f.source_id === "2" ? { ...f, host_local: "2026-12-29T00:00:01.00" } : f)), "differs"],
+    // a fatal from a row the SQL gives none (an I row, or a skipped rule)
+    [[...facts, fact(7, "pmr.fatal", "scanner|other")], "unexpected"],
   ];
-  for (const [f, c] of bad) assert.ok(V.severity(V.severity_side(f, c), want, 1).diffs.length > 0, JSON.stringify(f.map((x) => x.source_id + x.metric_key)));
-  const multi = V.severity_side([fact(1, "pmr.error", "scu|a"), fact(1, "pmr.error", "scu|b")], []);
-  assert.deepStrictEqual(multi.multi, ["S|g1|1"]);
-  assert.ok(V.severity(multi, new Map([["S|g1|E|scu", 2]]), 1).diffs.some((d) => d.why), "two severity facts on one row");
+  for (const [f, why] of bad) {
+    const r = V.severity_members(f, want);
+    assert.ok(r.n_diffs > 0 && r.diffs.some((d) => d.why === why), `${why}: ${JSON.stringify(r.diffs)}`);
+  }
+});
+
+test("severity: the SQL gives a severity fact to every rule but the five that take an E / W / F row without one", () => {
+  const sev = V.RULES_SQL.filter(([id], k) => V.SEV_KS.includes(k)).map(([id]) => id);
+  assert.deepStrictEqual(sev, ["mpex_suspended", "vx_exception", "das_hw_error", "fek_powered_down", "receivers_not_warm", "physio_battery",
+    "dicom_worklist", "dicom_export", "dicom_other", "ewf"]);
+  // the same split in rules.js: an E row under each rule keeps a severity fact exactly when the SQL says so
+  const cats = { continuation: "continuation", dicom_dump: "dump", ignore: "ignore", vx_console: "console", mpex_dump: "trace" };
+  for (const id of V.NO_SEVERITY) assert.ok(cats[id], id);
+  const ids = R.RULES.slice(0, R.RULES.findIndex(([id]) => id === "ewf") + 1);
+  for (const [id, , cat, f] of ids) {
+    const keeps = f({ et: "E", sub: "scu", fam: "x", t: "", g: "" }).some((x) => R.SEVERITY.has(x.metric));
+    assert.strictEqual(keeps, !Object.values(cats).includes(cat), id);
+  }
+});
+
+test("severity report rows carry ids, capture times and fixed words only; an unreviewed system id is redacted", () => {
+  const MARK = "SYNTHETIC_MARKER";
+  const r = V.severity_members([fact(1, "pmr.error", `scu|${MARK}`, "g1", `S ${MARK}`)], []);
+  assert.ok(!JSON.stringify(r).includes(MARK));
+  assert.deepStrictEqual(r.diffs[0], { system_id: "<unreviewed>", g: "g1", source_id: "1", why: "unexpected" });
+  const c = V.compare(new Map([[`S|2026-12-28|pmr.hw|${MARK}`, cell(1)], [`S|2026-12-28|pmr.${MARK}|x`, cell(1)]]), new Map());
+  assert.ok(c.diffs.length === 2 && !JSON.stringify(c).includes(MARK));
 });
 
 test("the independent SQL requires no rules / mask / extract code; its facts range is pinned and equals 013's", () => {
@@ -92,7 +119,17 @@ test("the independent SQL requires no rules / mask / extract code; its facts ran
   const E = require("../extract");
   assert.deepStrictEqual([V.HISTORY_START, V.PART_END], ["2026-07-01", "2029-01-01"]);
   assert.deepStrictEqual([E.HISTORY_START, E.PART_END], [V.HISTORY_START, V.PART_END]);
-  for (const q of [V.NAMED_SQL, V.TRACE_SQL, V.EWF_SQL]) assert.match(q, /btrim\(event_type, E' \\t\\r\\n'\)|ELSE -1 END/);
+  for (const q of [V.NAMED_SQL, V.TRACE_SQL, V.SEV_MEMBERS_SQL]) assert.match(q, /btrim\(event_type, E' \\t\\r\\n'\)|ELSE -1 END/);
+});
+
+test("Codex MRI round 2 P3-3: impossible calendar dates and times are refused, not rolled over", () => {
+  const { args } = require("../cli");
+  const now = new Date("2026-12-28T12:00:00Z");
+  assert.throws(() => args(["backfill", "--from", "2026-02-30", "--to", "2026-03-05"], now), /2026-02-30 is not a calendar date/);
+  assert.throws(() => args(["verify", "--from", "2026-13-01", "--to", "2026-12-02"], now), /not a calendar date/);
+  assert.throws(() => args(["verify", "--from", "2026-12-01T24:00Z", "--to", "2026-12-02"], now), /not a valid time/);
+  assert.throws(() => args(["verify", "--from", "2026-12-01T10:60Z", "--to", "2026-12-02"], now), /not a valid time/);
+  assert.strictEqual(args(["backfill", "--from", "2028-02-29", "--to", "2028-03-01"], new Date("2028-03-02T00:00:00Z")).from, "2028-02-29");
 });
 
 test("Codex P3-4: CLI times need a zone and go to SQL as UTC; a date alone is UTC midnight", () => {
@@ -135,12 +172,12 @@ test("Codex P2-5: dry run and verify exit 2 on a cell or a severity difference, 
   const orig = { run_dry: L.run_dry, expected: V.expected, stored: V.stored };
   let mode = "clean";
   require.cache[dbmod] = { id: dbmod, filename: dbmod, loaded: true, exports: { pgp, connect: () => ({ tx: async (m, fn) => fn({}), $pool: { end: async () => {} } }) } };
-  const want = () => ({ cells: new Map([["S|2026-12-28|pmr.scan|", cell(2)]]), ewf: new Map([["S|g1|E|scu", 1]]) });
+  const want = () => ({ cells: new Map([["S|2026-12-28|pmr.scan|", cell(2)]]), members: [member(1, "pmr.error", "scu")] });
   const got_cells = () => new Map([["S|2026-12-28|pmr.scan|", cell(mode === "cells" ? 1 : 2)]]);
-  const got_groups = () => [{ capture: cap({ "E|scu": mode === "severity" ? 2 : 1 }), facts: [] }];
+  const got_groups = () => [{ capture: {}, facts: mode === "severity" ? [] : [fact(1, "pmr.error", "scu|other")] }];
   L.run_dry = async () => ({ plan: { groups: 1, batches: 1 }, stats: {}, cells: got_cells(), groups: got_groups(), captures: got_groups().map((b) => b.capture) });
   V.expected = async () => want();
-  V.stored = async () => ({ cells: got_cells(), groups: 1, severity: V.severity_side([], got_groups().map((b) => b.capture)) });
+  V.stored = async () => ({ cells: got_cells(), groups: 1, severity: V.severity_members(got_groups()[0].facts, want().members) });
   const out = process.stdout.write;
   process.stdout.write = () => true;
   try {

@@ -43,12 +43,8 @@ async function type_1(System, directory) {
       );
 
       if (successful_agg) {
-        for await (const file_data of redis_cache) {
-          await System.get_last_monitor_line(
-            file_data.path,
-            file_data.file_name
-          );
-        }
+        // the last line of the read that produced the stored rows (Codex MRI round 2 P2.5)
+        for (const c of redis_cache) await System.update_redis_monitor_line(c.file_name, c.line);
         await update_jsonb_state(System.run_log, System.sysConfigData.id, [
           date
         ]);

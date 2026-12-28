@@ -15,7 +15,6 @@ function stub(rel, exports) {
 const logs = [];
 stub("redis/philips_monitoring.js", { getRedisLine: async () => null, updateRedisLine: async () => {} });
 stub("utils/logger/log.js", [async (type, run_log, fn, tag, note) => logs.push({ type, note: JSON.parse(JSON.stringify(note)) })]);
-stub("read/exec-tail-last-line.js", async () => null);
 stub("read/exec-file_last_mod.js", async () => "2026-12-28T00:00:00Z");
 
 const SCRIPT = path.join(root, "read/sh/get_monitor_delta.sh");

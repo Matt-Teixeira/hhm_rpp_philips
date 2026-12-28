@@ -2,6 +2,7 @@ const { philips_re } = require("../../../parse/parsers");
 const insertJsonB = require("../../../processing/phil_mri_monitor_data/bulk_jsonb_insert");
 const { does_file_exist, getLastModifiedTime } = require("../../../util");
 const { push_file_dt_queue } = require("../../../redis/redisHelpers");
+const { last_anchor_line } = require("../../../data_acquisition/Philips_MRI_Monitor");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -78,14 +79,9 @@ async function phil_mri_monitor(System, directory) {
         );
 
         // null: the cached anchor was found and nothing follows it (a missing anchor reads the whole file, and a
-        // read failure is undefined: Codex MRI-1-2 P2.10). Re-caching the file's last line is then a no-op.
-        if (file_data === null) {
-          await System.get_last_monitor_line(
-            complete_file_path,
-            file.file_name
-          );
-          continue;
-        }
+        // read failure is undefined: Codex MRI-1-2 P2.10). The cache stays as it is (Codex MRI round 2 P2.5): it used
+        // to be re-set from a fresh `tail -1`, which cached a line appended since the read, unread.
+        if (file_data === null) continue;
       }
 
       // The file could not be read: the pointer stays, the next capture retries.
@@ -126,8 +122,9 @@ async function phil_mri_monitor(System, directory) {
         if (!match.groups.host_time) match.groups.host_time = "00:00:01";
         jsonData[fileName].push({ ...match.groups });
       }
-      // Cache last line in monitoring file
-      redis_cache.push({ path: complete_file_path, file_name: file.file_name });
+      // The line to cache once the rows are stored: the last one of THIS read (P2.5), not the file's tail later.
+      const anchor_line = last_anchor_line(file_data);
+      if (anchor_line !== null) redis_cache.push({ file_name: file.file_name, line: anchor_line });
       //await System.get_last_monitor_line(complete_file_path, file.file_name);
     }
 

@@ -9,14 +9,14 @@
 //      <subsystem>|other; trace: I|S x allowed subsystem or other; the fixed DIMS; RMMU event names; STT keys or
 //      other); every family label reviewed or exactly the bare family
 //   D  capabilities (derived_sql.js) = a JS computation from the daily rows
+// Reports (Codex MRI round 2 P2-7): every sample row goes through vocab.js redact_row, so a dim, label or system id
+// outside the reviewed lists prints as <unreviewed>; the leak check reports counts and metric keys only.
+// The gauges (the metrics with a p95) are pinned here, not taken from derive.js (P3-4).
 const { LABELS } = require("./labels_reviewed");
-const { DIMS, SEVERITY } = require("./rules");
-const FAMILIES = require("./allow_families");
-const SUBSYSTEMS = require("./allow_subsystems");
-const STT_KEYS = require("./stt_keys");
-const { RMMU_EVENTS } = require("./magnet");
 const { CAPABILITIES_SQL } = require("./derived_sql");
-const { GAUGES } = require("./derive");
+const { dim_ok, redact_row, safe_metric } = require("./vocab");
+
+const GAUGES = Object.freeze(["pmr.gradient_temp", "pmr.gradient_load"]);
 
 const TS = (c) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 const F6 = (c) => `round((${c})::numeric, 6)::text`;
@@ -31,28 +31,17 @@ function same_rows(a, b) {
   for (const r of b) { const k = canon(r); m.set(k, (m.get(k) || 0) - 1); }
   let diffs = 0;
   const sample = [];
-  for (const [k, n] of m) if (n) { diffs += Math.abs(n); if (sample.length < 5) sample.push({ row: JSON.parse(k), side: n > 0 ? "first" : "second" }); }
+  for (const [k, n] of m) {
+    if (!n) continue;
+    diffs += Math.abs(n);
+    if (sample.length < 5) sample.push({ row: redact_row(Object.fromEntries(JSON.parse(k)), LABELS), side: n > 0 ? "first" : "second" });
+  }
   return { rows: a.length, diffs, sample };
 }
 
-const RMMU_NAMES = new Set(Object.values(RMMU_EVENTS));
-// metric, dim -> inside the closed vocabulary?
-function dim_ok(metric, dim) {
-  if (SEVERITY.has(metric)) {
-    if (FAMILIES.has(dim)) return true;
-    const [sub, rest] = [dim.slice(0, dim.indexOf("|")), dim.slice(dim.indexOf("|") + 1)];
-    return dim.includes("|") && rest === "other" && (sub === "other" || SUBSYSTEMS.has(sub));
-  }
-  if (metric === "pmr.trace") {
-    const m = /^([IS])\|(.+)$/.exec(dim);
-    return !!m && (m[2] === "other" || SUBSYSTEMS.has(m[2]));
-  }
-  if (metric === "pmr.magnet_event") return RMMU_NAMES.has(dim);
-  if (metric === "pmr.magnet_selftest") return dim === "other" || STT_KEYS.has(dim);
-  return !!DIMS[metric] && DIMS[metric].includes(dim);
-}
-
+// a family row's label: its dim_key inside the severity vocabulary, and the reviewed wording or exactly the bare family
 function label_ok(f, labels = LABELS) {
+  if (!dim_ok("pmr.error", f.dim_key)) return false;
   if (labels.has(f.dim_key)) return f.label_reviewed === true && f.label === labels.get(f.dim_key);
   return f.label_reviewed === false && f.label === f.dim_key.slice(f.dim_key.indexOf("|") + 1);
 }
@@ -127,10 +116,13 @@ async function verify_derive(t) {
   const B = same_rows(fam, famx);
   const bad_dims = stored.filter((r) => !dim_ok(r.metric_key, r.dim));
   const bad_labels = fam.filter((f) => !label_ok(f));
-  const C = { daily_dims_outside: bad_dims.length, sample: bad_dims.slice(0, 5).map((r) => ({ metric_key: r.metric_key, dim: r.dim })), labels_outside: bad_labels.length };
+  // counts and metric keys only: a dim outside its vocabulary is exactly what must not be printed
+  const by_metric = {};
+  for (const r of bad_dims) { const m = safe_metric(r.metric_key); by_metric[m] = (by_metric[m] || 0) + 1; }
+  const C = { daily_dims_outside: bad_dims.length, by_metric, labels_outside: bad_labels.length };
   const caps = (await t.any(CAPABILITIES_SQL, [null])).map((r) => ({ ...r, n: String(r.n) }));
   const D = same_rows(caps, capabilities_js(stored));
   return { daily: A, families: B, leak: C, capabilities: D, clean: A.diffs === 0 && B.diffs === 0 && !bad_dims.length && !bad_labels.length && D.diffs === 0 };
 }
 
-module.exports = { verify_derive, same_rows, dim_ok, label_ok, capabilities_js, DAILY_STORED_SQL, DAILY_EXPECTED_SQL, FAMILIES_STORED_SQL, FAMILIES_EXPECTED_SQL };
+module.exports = { verify_derive, same_rows, dim_ok, label_ok, capabilities_js, GAUGES, DAILY_STORED_SQL, DAILY_EXPECTED_SQL, FAMILIES_STORED_SQL, FAMILIES_EXPECTED_SQL };

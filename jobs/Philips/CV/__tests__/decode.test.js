@@ -191,4 +191,7 @@ test("safe_head: category, date and time of a record; null for anything else", (
   assert.strictEqual(safe_head(decode_line(full())), "Acquisition | 2026-11-25 | 07:01:17");
   assert.strictEqual(safe_head(`${SECRET} [UI_DEVICE_NAME]`), null);
   assert.strictEqual(safe_head("NOT A RECORD"), null);
+  // Codex MRI round 2 P1.4: an unreviewed first field is "other", never the text
+  const bad = `${SECRET}${SEPARATOR}2026-11-25${SEPARATOR}07:01:17${SEPARATOR}rest ${SECRET}`;
+  assert.strictEqual(safe_head(bad), "other | 2026-11-25 | 07:01:17");
 });

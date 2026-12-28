@@ -81,3 +81,24 @@ test("a failed transaction: nothing acknowledged, and the error reaches the log 
   assert.ok(!JSON.stringify(S.events).includes(MARK));
   assert.strictEqual(S.acked, 0);
 });
+
+// Codex MRI round 2 P1.4
+test("an unreviewed header_2 on an undated line is 'other' in the note, never the field", async () => {
+  txs.length = 0; fail_tx = null;
+  const S = system([rec("99-JUL-2023", `ZZ${MARK}`, "x")]);
+  await stt(CFG, S);
+  const bad = S.events.find((e) => e.note.message === "date_time object null").note;
+  assert.strictEqual(bad.match_group.header_2, "other");
+  assert.ok(!JSON.stringify(S.events).includes(MARK));
+});
+
+test("an error message with a newline and an 'at' line: no injected frame reaches the log", async () => {
+  txs.length = 0;
+  fail_tx = new Error(`boom\n    at ${MARK}\n    at /tmp/${MARK}.js:1:1\n    at fn (/${MARK}:2:2)`);
+  const S = system([rec("23-JUL-2023", "MMU_pressure", "a")]);
+  await stt(CFG, S);
+  fail_tx = null;
+  const e = S.events.find((x) => x.type === "E");
+  assert.ok(e && !e.err_msg.includes(MARK), "an injected frame was kept");
+  assert.match(e.err_msg, /^Error in stt_parser\n {4}at \//);
+});

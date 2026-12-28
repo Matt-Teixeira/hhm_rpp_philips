@@ -28,6 +28,7 @@ const { with_lock, preflight, JOB: EXTRACT_JOB } = require("./load");
 const { read_pending, scope_from_pending, DERIVE_JOB } = require("./pending");
 const { RULE_VERSION } = require("./rules");
 const { LABELS } = require("./labels_reviewed");
+const { dim_ok } = require("./vocab");
 
 const TOUCHED_CHECK_DAYS = 7;
 const SEVERITY_METRICS = ["pmr.error", "pmr.warning", "pmr.fatal"];
@@ -107,7 +108,12 @@ async function derive_daily(t, system_id, scope) {
   return { system_id, scope: scope === "full" ? "full" : scope.length, deleted, inserted };
 }
 
+// Every severity dim is checked against the allow-lists before a family row is built (Codex MRI round 2 P2-7): the
+// label falls back to the part after the subsystem, so a malformed stored dim would become a label. A dim outside
+// the vocabulary stops the derive (its text is not in the error).
 function build_families(rows, labels = LABELS) {
+  const bad = rows.filter((r) => !dim_ok("pmr.error", r.dim_key)).length;
+  if (bad) throw new Error(`pmr: ${bad} severity dim(s) outside the allow-lists in philips_mri_daily; families not built (run derive-verify)`);
   return rows.map((r) => ({ dim_key: r.dim_key, ...family_label(r.dim_key, labels), n: Number(r.n), systems: Number(r.systems),
     first_seen: r.first_seen, last_seen: r.last_seen, rule_version: RULE_VERSION }));
 }
