@@ -372,7 +372,7 @@ verifier selects its own rows positively before the rows exist (as C1-Philips di
 - All GE suites pass (insight 8, cv 4, mri 4, migrations 7, test 7 files).
 - **Rehearsal** (PG14 throwaway, the real runner, `~/philips_mri_evidence/mri1/m013/rehearse.{sh,log}`): 001–012
   applied; `roundtrip` +170 then down restored all 670 catalog objects; `up` dry run and `--apply` **+170 -0 ~0**,
-  protected objects unchanged, no lock on a protected relation; the 4 other catalog rows' fingerprint unchanged;
+  protected objects unchanged, no lock on a protected relation; the fingerprint of every non-`pmr.*` catalog row unchanged;
   **35 of 35 behaviour checks** as `insight_writer` (two metrics on one source row kept, the same one refused;
   a gradient fact without a value and a scan with one refused; 2026-06-30 23:59:59.99 and 2029-01-01 refused;
   `pmr.image` refused in facts, `pmr.error` in tallies; a tally without its capture refused; a duplicate magnet
@@ -381,3 +381,60 @@ verifier selects its own rows positively before the rows exist (as C1-Philips di
   `down --to 12` left 0 `pmr.*` rows, 0 relations, the catalog as before.
 - **Your steps, after the review:** apply with the runner, then the grant in §8.2. Nothing reads these tables
   until MRI-2.
+
+---
+
+## 9. MRI-2 extract design (`insight/philips_mri/`), drafted 2026-12-28
+
+As Philips CV's extract (CV §8.4, §10.4), changed where logcurrent is simpler (exact ingest, append-only deltas).
+**(design)** marks choices beyond Q1–Q25.
+
+### 9.1 What runs where
+
+- **The rules are the agreed classifier** (`~/philips_mri_evidence/mri2a/mapping.js` → `insight/philips_mri/rules.js`),
+  run on `mask(message)` **in memory** (Q21: the mask normalises digits, ids, hosts and names so a family is a
+  product word; the masked text is never stored or printed). This is exactly what MRI-2a validated on raw rows
+  (codes plan §10, check (a): 0 differences). The cross-site guard is tooling only (Q21).
+- **Dims** go through two reviewed allow-lists in `insight/philips_mri/`: families seen at 2+ sites (Q19, from
+  the MRI-2a inventory) and normalised subsystems (§8.2); anything else is `<subsystem>|other` / `other`.
+  The viewer lists `other` counts so the lists can grow by review.
+- **(design) A SQL prefilter keeps the message text in the database.** The extract does not pull every row:
+  - per capture group, the database returns only the rows a rule can turn into a fact: every `E`/`W`/`F` row,
+    and the `I`/`S` rows whose message contains one of the fixed needles of the `I`/`S`-capable rules
+    (`SingleScan ChangesState`, `Image produced: `, `hotspot max temps`, `max loads`, and the
+    hardware, coil and physiology wordings, which can match any row type);
+  - `pmr.trace` (I / S rows per device day × type × raw subsystem) and the skip counts come back as SQL aggregates.
+  - That is about 3–5% of the rows (codes plan §7). A unit test proves every rule that can fire on an `I`/`S` row
+    requires its needle; `verify` recomputes per system × day × metric from the source independently.
+
+### 9.2 Batches and watermark (CV §10.4, unchanged in principle)
+
+- `insight.job_state` `philips_mri_extract`: list the capture groups with ids above the watermark (primary key
+  `(id, capture_datetime)` leads with `id`); keep the groups that are new or whose `(rows, max_id)` differ from
+  their `philips_mri_captures` row; the watermark becomes (lowest unread id) − 1. A group re-read adds facts for
+  its new rows (`ON CONFLICT DO NOTHING` on the source key) and replaces its tallies.
+- One transaction per batch: captures, tallies, facts, watermark. A failure leaves nothing of the batch.
+- **Reconcile** (daily, as CV-4): the groups of the last 3 capture days are listed again by `capture_datetime`
+  (indexed) and compared with `philips_mri_captures`; a group that became visible below the watermark is read.
+- **Facts are never deleted by a normal run** (the source is append-only). A rule-version change rebuilds by
+  capture month with `--rebuild`, reviewed, as CV's `rule_version` path.
+
+### 9.3 Magnet sources
+
+- `philips_mri_rmmu_extract` / `philips_mri_stt_extract`: rows above an id watermark, content-hashed (fields per §7),
+  `INSERT … ON CONFLICT DO NOTHING`. No group bookkeeping: each capture repeats the file, so a row missed below the
+  watermark comes back with the next copy. The first run reads the whole history (≈ 1 M rows in total, §1.4).
+
+### 9.4 Load and backfill (the alert processor reads logcurrent live)
+
+- **Live runs:** after `PHILIPS_MRI_LOG_*` (:18 / :48), about 0.5 M new rows per half hour; the prefilter reads them
+  through the `(system_id, capture_datetime)` index while they are still in cache. `statement_timeout`,
+  `lock_timeout`, read-only source session, as CV.
+- **(design) Backfill 2026-07 → now (≈ 1.5 G rows, 418 GB):** one month partition at a time, sequential, the same
+  prefilter grouped by capture, throttled (a pause between groups), run by you off-hours with `setsid`. It is the
+  one heavy read in the plan; the dry run reports its rate on one day first, so you choose the window.
+
+### 9.5 Exit (§4)
+
+`--dry-run` on prod (read-only, rolled back) equals the independent SQL per system × metric × day for a sample
+of days; the second `--apply` adds 0; a failure mid-batch leaves nothing; review closed.

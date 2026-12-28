@@ -1,0 +1,312 @@
+"use strict";
+// Philips MRI extract: database side (PLAN-PHILIPS-MRI-INSIGHTS.md §9). The pure step is extract.js; the rules
+// are rules.js.
+//
+// Batches and watermark (§9.2, as Philips CV): job_state 'philips_mri_extract'. A run lists the capture groups
+// of log.philips_mri_logcurrent with ids above the watermark, keeps those that are new or whose (rows, max id)
+// differ from their philips_mri_captures row, and takes whole groups, about BATCH_ROWS rows a batch (a larger
+// group goes alone). After a batch the watermark is (the lowest id of any listed unread group) - 1, or the
+// highest listed id when none is left, so a group whose ids interleave with another's is never jumped over.
+//
+// One transaction per batch: the groups' captures rows, their tallies (replaced), their facts (inserted;
+// the source key makes a re-read add only the new rows' facts) and the watermark. A failure leaves nothing.
+//
+// Two reads per group (§9.1): AGG_SQL (counts by device day x type x subsystem x row type; no message text) and
+// ROWS_SQL (the prefiltered rows: E / W / F, and I / S rows containing a rules.NEEDLES word). Writes only as
+// insight_writer. The dry run uses the same path with an in-memory store, read-only.
+const { pgp } = require("../db");
+const { RULE_VERSION, REGISTRY, NEEDLES, SEVERE_TYPES } = require("./rules");
+const { build_group, new_skipped, HISTORY_START, PART_END } = require("./extract");
+
+const JOB = "philips_mri_extract";
+const LOCK_KEY = "insight_philips_mri";
+const MIN_SCHEMA_VERSION = 13;
+const BATCH_ROWS = 400000;
+const CHUNK = 5000;
+const SRC = "log.philips_mri_logcurrent";
+
+// Canonical text forms: capture time as UTC ISO with microseconds (a group key that round-trips exactly through
+// ::timestamptz); device time with microseconds (host_time keeps centiseconds).
+const G = (col) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const T = (d, t) => `to_char(${d} + ${t}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`; // ROWS_SQL
+const IN_RANGE = `row_type = 'D' AND host_date IS NOT NULL AND host_time IS NOT NULL
+                  AND host_date >= '${HISTORY_START}'::date AND host_date < '${PART_END}'::date`;
+const LIKES = NEEDLES.map((w) => `%${w}%`);
+
+// ---------------------------------------------------------------- SQL
+const LIST_SQL = `
+  SELECT system_id, ${G("capture_datetime")} AS g, min(id)::text AS min_id, max(id)::text AS max_id
+  FROM ${SRC}
+  WHERE id > $1 AND ($2::text IS NULL OR system_id = $2)
+  GROUP BY system_id, capture_datetime`;
+const LIST_RANGE_SQL = `
+  SELECT system_id, ${G("capture_datetime")} AS g, min(id)::text AS min_id, max(id)::text AS max_id
+  FROM ${SRC}
+  WHERE capture_datetime >= $1::timestamptz AND capture_datetime < $2::timestamptz AND ($3::text IS NULL OR system_id = $3)
+  GROUP BY system_id, capture_datetime`;
+const TOTALS_SQL = `
+  SELECT k.system_id, ${G("k.g")} AS g, count(e.id)::int AS n, coalesce(max(e.id), 0)::text AS max_id
+  FROM unnest($1::text[], $2::timestamptz[]) AS k(system_id, g)
+  LEFT JOIN ${SRC} e ON e.system_id = k.system_id AND e.capture_datetime = k.g
+  GROUP BY k.system_id, k.g`;
+// Reconcile (§9.2): the groups of the last $1 capture days.
+const RECENT_GROUPS_SQL = `
+  SELECT system_id, ${G("capture_datetime")} AS g, count(*)::int AS n, max(id)::text AS max_id, min(id)::text AS min_id
+  FROM ${SRC} WHERE capture_datetime >= now() - make_interval(days => $1) AND ($2::text IS NULL OR system_id = $2)
+  GROUP BY system_id, capture_datetime`;
+const AGG_SQL = `
+  SELECT CASE WHEN host_date IS NULL OR host_time IS NULL THEN NULL ELSE host_date::text END AS day,
+         coalesce(trim(event_type), '') AS event_type, coalesce(subsystem, '') AS subsystem, coalesce(row_type, '') AS row_type,
+         count(*)::int AS n, min(id)::text AS min_id, max(id)::text AS max_id,
+         to_char(min(host_date + host_time), 'YYYY-MM-DD"T"HH24:MI:SS.US') AS lo,
+         to_char(max(host_date + host_time), 'YYYY-MM-DD"T"HH24:MI:SS.US') AS hi
+  FROM ${SRC} WHERE system_id = $1 AND capture_datetime = $2::timestamptz
+  GROUP BY 1, 2, 3, 4`;
+const ROWS_SQL = `
+  SELECT id::text AS id, ${T("host_date", "host_time")} AS t, trim(event_type) AS event_type, subsystem, message
+  FROM ${SRC}
+  WHERE system_id = $1 AND capture_datetime = $2::timestamptz AND ${IN_RANGE}
+    AND (trim(event_type) = ANY($3::text[]) OR message ILIKE ANY($4::text[]))`;
+
+// ---------------------------------------------------------------- pure helpers
+const gkey = (system_id, g) => `${system_id}|${g}`;
+
+// listed: [{ system_id, g, min_id, max_id }]; totals: Map key -> { n, max_id }; stored: Map key -> { rows_read, max_id }.
+function plan_batches(listed, totals, stored, watermark, { batch_rows = BATCH_ROWS, max_batches = null } = {}) {
+  const top = listed.reduce((m, x) => Math.max(m, Number(x.max_id)), watermark);
+  const cands = [];
+  let unchanged = 0;
+  for (const x of listed) {
+    const k = gkey(x.system_id, x.g);
+    const tot = totals.get(k);
+    const e = stored.get(k);
+    if (e && tot && Number(e.rows_read) === tot.n && Number(e.max_id) === Number(tot.max_id)) { unchanged++; continue; }
+    if (tot && tot.n === 0) { unchanged++; continue; } // the group is gone (a detached month): nothing to read
+    cands.push({ system_id: x.system_id, g: x.g, min_id: Number(x.min_id), n: tot ? tot.n : 0, reread: !!e });
+  }
+  cands.sort((a, b) => a.min_id - b.min_id || (a.system_id < b.system_id ? -1 : 1));
+  const batches = [];
+  let i = 0;
+  while (i < cands.length && (max_batches == null || batches.length < max_batches)) {
+    const groups = [];
+    let rows = 0;
+    while (i < cands.length && (groups.length === 0 || rows + cands[i].n <= batch_rows)) { rows += cands[i].n; groups.push(cands[i++]); }
+    const rest = cands.slice(i);
+    const wm = rest.length ? Math.min(...rest.map((c) => c.min_id)) - 1 : top;
+    batches.push({ groups, rows, watermark: Math.max(watermark, wm) });
+  }
+  const left = cands.slice(i);
+  return { batches, candidates: cands.length, unchanged, top, left_groups: left.length, left_rows: left.reduce((s, c) => s + c.n, 0) };
+}
+
+function final_watermark(plan, W, last_batch_watermark, { system = null, override = false } = {}) {
+  if (system || override) return W;
+  if (!plan.candidates) return Math.max(W, plan.top);
+  return last_batch_watermark;
+}
+
+// ---------------------------------------------------------------- stores
+const FACT_CS = new pgp.helpers.ColumnSet([
+  "system_id", { name: "host_local", cast: "timestamp" }, "metric_key", "dim", "value_num", "rule_version", "source_id",
+  { name: "source_capture_datetime", cast: "timestamptz" },
+], { table: new pgp.helpers.TableName({ table: "philips_mri_facts", schema: "insight" }) });
+const TALLY_CS = new pgp.helpers.ColumnSet([
+  "system_id", { name: "capture_datetime", cast: "timestamptz" }, { name: "local_day", cast: "date" }, "metric_key", "dim", "n",
+], { table: new pgp.helpers.TableName({ table: "philips_mri_tallies", schema: "insight" }) });
+
+function db_store(t) {
+  return {
+    async stored(keys) {
+      if (!keys.length) return new Map();
+      const r = await t.any(`SELECT system_id, ${G("capture_datetime")} AS g, rows_read, max_id::text AS max_id FROM insight.philips_mri_captures
+                             WHERE (system_id, capture_datetime) IN (SELECT * FROM unnest($1::text[], $2::timestamptz[]))`,
+      [keys.map((k) => k.system_id), keys.map((k) => k.g)]);
+      return new Map(r.map((x) => [gkey(x.system_id, x.g), x]));
+    },
+    async put_group(b) {
+      const c = b.capture;
+      await t.none(`INSERT INTO insight.philips_mri_captures (system_id, capture_datetime, rows_read, min_id, max_id, lo, hi, skipped, rule_version, extracted_at)
+                    VALUES ($1, $2::timestamptz, $3, $4, $5, $6::timestamp, $7::timestamp, $8::jsonb, $9, now())
+                    ON CONFLICT (system_id, capture_datetime) DO UPDATE SET rows_read = EXCLUDED.rows_read, min_id = EXCLUDED.min_id,
+                      max_id = EXCLUDED.max_id, lo = EXCLUDED.lo, hi = EXCLUDED.hi, skipped = EXCLUDED.skipped,
+                      rule_version = EXCLUDED.rule_version, extracted_at = now()`,
+      [c.system_id, c.capture_datetime, c.rows_read, c.min_id, c.max_id, c.lo, c.hi, JSON.stringify(c.skipped), RULE_VERSION]);
+      await t.none("DELETE FROM insight.philips_mri_tallies WHERE system_id = $1 AND capture_datetime = $2::timestamptz", [c.system_id, c.capture_datetime]);
+      for (let i = 0; i < b.tallies.length; i += CHUNK) await t.none(pgp.helpers.insert(b.tallies.slice(i, i + CHUNK), TALLY_CS));
+      let inserted = 0;
+      for (let i = 0; i < b.facts.length; i += CHUNK) {
+        const r = await t.result(`${pgp.helpers.insert(b.facts.slice(i, i + CHUNK), FACT_CS)}
+          ON CONFLICT (source_id, source_capture_datetime, metric_key, dim, host_local) DO NOTHING`);
+        inserted += r.rowCount;
+      }
+      return { inserted, existing: b.facts.length - inserted };
+    },
+  };
+}
+
+// MemStore: the dry run. Starts empty; keeps the last build of each group (a re-read replaces it).
+function mem_store() {
+  const groups = new Map();
+  return {
+    groups,
+    async stored() { return new Map(); },
+    async put_group(b) { groups.set(gkey(b.capture.system_id, b.capture.capture_datetime), b); return { inserted: b.facts.length, existing: 0 }; },
+  };
+}
+
+// ---------------------------------------------------------------- one batch
+async function read_group(conn, system_id, g) {
+  const aggs = (await conn.any(AGG_SQL, [system_id, g])).map((a) => ({ ...a, n: Number(a.n) }));
+  const rows = await conn.any(ROWS_SQL, [system_id, g, SEVERE_TYPES, LIKES]);
+  return build_group(system_id, g, aggs, rows);
+}
+
+async function process_batch(conn, store, groups, { stats, log = () => {} }) {
+  for (const grp of groups) {
+    const b = await read_group(conn, grp.system_id, grp.g);
+    const w = await store.put_group(b);
+    stats.groups++; stats.rows += b.capture.rows_read; stats.in_range += b.capture.in_range;
+    stats.facts_inserted += w.inserted; stats.facts_existing += w.existing; stats.tallies += b.tallies.length;
+    if (grp.reread) stats.reread++;
+    for (const [k, v] of Object.entries(b.capture.skipped)) stats.skipped[k] += v;
+  }
+  log(`  batch: ${groups.length} groups, ${stats.rows} rows so far, ${stats.facts_inserted} facts`);
+}
+
+const new_stats = (mode) => ({ mode, groups: 0, reread: 0, rows: 0, in_range: 0, batches: 0, facts_inserted: 0, facts_existing: 0, tallies: 0, skipped: new_skipped() });
+
+// ---------------------------------------------------------------- preflight, catalog, job
+async function catalog_diff(c) {
+  const have = await c.any(`SELECT metric_key, category, value_kind, unit, model_specific, rule_version FROM insight.metric_catalog
+                            WHERE left(metric_key, 4) = 'pmr.' ORDER BY 1`);
+  const want = REGISTRY.map((r) => `${r.key}|${r.category}|${r.value_kind}|${r.unit}|${r.model_specific}|${r.version}`).sort();
+  const got = have.map((r) => `${r.metric_key}|${r.category}|${r.value_kind}|${r.unit}|${r.model_specific}|${r.rule_version}`).sort();
+  return { ok: JSON.stringify(want) === JSON.stringify(got), missing: want.filter((x) => !got.includes(x)), extra: got.filter((x) => !want.includes(x)) };
+}
+
+async function preflight(c, { mode }) {
+  const who = await c.one(`SELECT current_user AS u, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS su,
+                                  has_table_privilege('${SRC}', 'SELECT') AS can_read,
+                                  to_regclass('insight.philips_mri_facts') IS NOT NULL AS has_013`);
+  if (!who.can_read) throw new Error(`${who.u} has no SELECT on ${SRC} (plan §8.2 grants): grant it first`);
+  const out = { user: who.u, has_013: who.has_013 };
+  if (mode === "apply") {
+    if (who.u !== process.env.INSIGHT_PG_USER || who.su) throw new Error(`refusing: connected as ${who.u}, expected the limited ${process.env.INSIGHT_PG_USER}`);
+    const v = await c.one("SELECT coalesce(max(version), 0) AS v FROM insight.schema_migrations");
+    if (v.v < MIN_SCHEMA_VERSION) throw new Error(`insight schema version ${v.v} < ${MIN_SCHEMA_VERSION}: apply migration 013 first`);
+    out.schema_version = v.v;
+  }
+  if (who.has_013) {
+    const cat = await catalog_diff(c);
+    if (!cat.ok && mode === "apply") throw new Error(`refusing: pmr.* metric_catalog differs from the registry: ${JSON.stringify(cat)}`);
+    out.catalog = cat;
+  }
+  return out;
+}
+
+async function read_job(c) { return c.oneOrNone("SELECT watermark_id::text AS watermark_id, last_run_stats FROM insight.job_state WHERE job_name = $1", [JOB]); }
+
+async function write_job(c, { watermark_id, run_id, started_at, status, stats }) {
+  await c.none(`INSERT INTO insight.job_state (job_name, watermark_id, last_run_id, last_run_started_at, last_run_finished_at, last_run_status, last_run_stats, updated_at)
+                VALUES ($1, $2, $3, $4, now(), $5, $6::jsonb, now())
+                ON CONFLICT (job_name) DO UPDATE SET watermark_id = EXCLUDED.watermark_id, last_run_id = EXCLUDED.last_run_id,
+                  last_run_started_at = EXCLUDED.last_run_started_at, last_run_finished_at = now(), last_run_status = EXCLUDED.last_run_status,
+                  last_run_stats = EXCLUDED.last_run_stats, updated_at = now()`,
+  [JOB, watermark_id, run_id, started_at, status, JSON.stringify(stats)]);
+}
+
+async function totals_of(c, listed) {
+  const r = listed.length ? await c.any(TOTALS_SQL, [listed.map((x) => x.system_id), listed.map((x) => x.g)]) : [];
+  return new Map(r.map((x) => [gkey(x.system_id, x.g), { n: x.n, max_id: Number(x.max_id) }]));
+}
+
+async function with_lock(db, fn) {
+  return db.task(async (conn) => {
+    const a = await conn.one("SELECT pg_try_advisory_lock(hashtext($1)) AS got", [LOCK_KEY]);
+    if (!a.got) return { skipped: "another Philips MRI extract holds the lock" };
+    try { return await fn(conn); } finally { await conn.one("SELECT pg_advisory_unlock(hashtext($1)) AS ok", [LOCK_KEY]); }
+  });
+}
+
+// ---------------------------------------------------------------- apply
+// Lock-free core (the caller holds the lock). groups_override (reconcile): re-read exactly these groups; the
+// watermark doesn't move. stats.error is the masked message only.
+async function extract_step(conn, { run_id, started_at = new Date(), system = null, max_batches = null, log = () => {}, groups_override = null, safe_message = (e) => String(e && e.message) }) {
+  const job = await read_job(conn);
+  const W = job ? Number(job.watermark_id) : 0;
+  const stats = new_stats("apply");
+  let plan;
+  if (groups_override) {
+    plan = plan_batches(groups_override.map((x) => ({ ...x, max_id: 0 })), await totals_of(conn, groups_override), new Map(), W, { max_batches });
+    for (const b of plan.batches) b.watermark = W;
+  } else {
+    const listed = await conn.any(LIST_SQL, [W, system]);
+    const totals = await totals_of(conn, listed);
+    const stored = await db_store(conn).stored(listed.map((x) => ({ system_id: x.system_id, g: x.g })));
+    plan = plan_batches(listed, totals, stored, W, { max_batches });
+    if (system) for (const b of plan.batches) b.watermark = W;
+    log(`plan: watermark ${W}; ${listed.length} groups listed, ${plan.candidates} new or changed, ${plan.unchanged} unchanged; ${plan.batches.length} batches`);
+  }
+  let watermark = W;
+  try {
+    for (const b of plan.batches) {
+      const next = JSON.parse(JSON.stringify(stats));
+      await conn.tx(async (t) => {
+        await process_batch(t, db_store(t), b.groups, { stats: next, log });
+        next.batches++;
+        await write_job(t, { watermark_id: b.watermark, run_id, started_at, status: "ok", stats: next });
+      });
+      Object.assign(stats, next);
+      watermark = b.watermark;
+    }
+    watermark = final_watermark(plan, W, watermark, { system, override: !!groups_override });
+    await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "ok", stats }));
+  } catch (e) {
+    stats.error = safe_message(e);
+    await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "error", stats })).catch(() => {});
+    throw e;
+  }
+  return { watermark_before: W, watermark, stats, behind_groups: plan.left_groups, behind_rows: plan.left_rows };
+}
+
+// Reconcile (§9.2): groups of the last `days` capture days whose source (rows, max id) differs from their
+// captures row, or that have none below the watermark. Read-only; apply re-reads them through extract_step.
+async function reconcile_plan(c, { days = 3, system = null } = {}) {
+  const src = await c.any(RECENT_GROUPS_SQL, [days, system]);
+  const job = await read_job(c);
+  const W = job ? Number(job.watermark_id) : 0;
+  const stored = await db_store(c).stored(src.map((x) => ({ system_id: x.system_id, g: x.g })));
+  const out = [];
+  for (const s of src) {
+    const e = stored.get(gkey(s.system_id, s.g));
+    if (e && Number(e.rows_read) === s.n && Number(e.max_id) === Number(s.max_id)) continue;
+    if (!e && Number(s.min_id) > W) continue; // not reached yet: the regular path takes it
+    out.push({ system_id: s.system_id, g: s.g, min_id: s.min_id, source_rows: s.n, stored_rows: e ? Number(e.rows_read) : null });
+  }
+  return { watermark: W, groups: src.length, differ: out };
+}
+
+// ---------------------------------------------------------------- dry run
+// READ-ONLY: extract the groups captured in [from, to) as if nothing were extracted, in memory.
+// -> cells: Map 'system|day|metric|dim' -> { n, max } (facts and tallies), plus stats.
+async function run_dry(c, { from, to, system = null, log = () => {} }) {
+  const listed = await c.any(LIST_RANGE_SQL, [from, to, system]);
+  const totals = await totals_of(c, listed);
+  const plan = plan_batches(listed, totals, new Map(), 0);
+  const store = mem_store();
+  const stats = new_stats("dry-run");
+  for (const b of plan.batches) { await process_batch(c, store, b.groups, { stats, log }); stats.batches++; }
+  const cells = new Map();
+  const bump = (k, v) => { const x = cells.get(k) || { n: 0, max: null }; x.n += 1 * (v.n || 1); if (v.value != null) x.max = x.max == null ? v.value : Math.max(x.max, v.value); cells.set(k, x); };
+  for (const b of store.groups.values()) {
+    for (const f of b.facts) bump(`${f.system_id}|${f.host_local.slice(0, 10)}|${f.metric_key}|${f.dim}`, { n: 1, value: f.value_num });
+    for (const x of b.tallies) bump(`${x.system_id}|${x.local_day}|${x.metric_key}|${x.dim}`, { n: x.n });
+  }
+  return { plan: { groups: listed.length, batches: plan.batches.length }, stats, cells, captures: [...store.groups.values()].map((b) => b.capture) };
+}
+
+module.exports = {
+  extract_step, reconcile_plan, run_dry, process_batch, plan_batches, final_watermark, preflight, catalog_diff, read_job, write_job,
+  db_store, mem_store, new_stats, with_lock, gkey, read_group, totals_of,
+  JOB, LOCK_KEY, BATCH_ROWS, MIN_SCHEMA_VERSION, LIST_SQL, LIST_RANGE_SQL, TOTALS_SQL, RECENT_GROUPS_SQL, AGG_SQL, ROWS_SQL, FACT_CS, TALLY_CS,
+};
