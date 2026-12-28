@@ -1,6 +1,13 @@
 # Philips MRI Insights — plan
 
-**Current state (2026-12-11):** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
+**Current state (2026-12-28):** MRI-0 DONE (Q1–Q25 AGREED). **MRI-1b DONE** (§7): file = DB on all 13 reporting
+systems; three parser faults fixed on DEV (`2732570`, `764cc4d`) plus the Q10 NUL fix (`45c50e7`). **MRI-1 built**:
+migration `013` (`hhm_rpp_ge` `67b2986`), rehearsed (§8.5), yours to apply. **MRI-2 logcurrent extract built**
+(`dea3ef0`, `b4a00b6`): read-only dry runs on prod equal the independent SQL (a full day: 766/766 cells, E/W/F identity
+528/528). Next: the magnet extract (§9.3), the throttled backfill, then MRI-3 derive. Review handoff:
+`REVIEW-MRI-1-2-HANDOFF.md`.
+
+**State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
 collector folders. Evidence is in `~/philips_mri_evidence/` (README is the index).
 
@@ -22,8 +29,9 @@ the dedupe rule proven on RMMU / STT, the Q10 NUL fix; the 12-11 numbers refresh
   is upstream, in collection.
 - **The system log is ingested exactly.** Two sampled files match the DB hour by hour (15 of 15 hours equal), and no
   line is ingested twice.
-- **The RMMU and STT tables are not ingested exactly.** Whole files are re-read on every capture: `rmmu_magnet`
-  holds 27 copies of each row, `log.stt_magnet` 6.7.
+- **The RMMU and STT tables hold repeated content.** Each file is a rolling window, so a record is stored once per
+  file that holds it: `rmmu_magnet` 118 copies, `rmmu_long` 93, STT 2.0 (§7.2; the 12-11 counts of 27 / 6.7 were
+  wrong). The content itself is lossless, so the extract dedupes it.
 - **The system log holds PHI.** Patient names, IDs, birth dates and accession numbers appear in the message text,
   and so do IP addresses.
 
@@ -132,7 +140,9 @@ None of this is a parser fault. It is collection, as for GE MRI (§1.1 there) an
   - `09/10 HB_ON/OFF`, `11 ERDU`.
 
   **Field on/off and ramp events are a magnet history that nothing reads today.**
-- **Duplicated by design of the parser** (`out/23`; rows / distinct keys):
+- **Duplicated by design of the parser** (`out/23`; rows / distinct keys). **Corrected in §7.2 (2026-12-28):** these
+  keys included the window position and undercount copies; true copies per content are `rmmu_magnet` 118,
+  `rmmu_long` 93, `rmmu_history` 9.9, `rmmu_short` 4.1, STT 2.0.
 
   | Table | Rows | Distinct keys | Copies per row |
   |---|---|---|---|
@@ -281,7 +291,78 @@ or change that ingest (as PCT-1b, §9 there).
 
 ## 7. MRI-1b ingest integrity (2026-12-28)
 
-*(Filled in from `~/philips_mri_evidence/mri1b/integrity/` when the sweep finishes.)*
+Read-only proof that what the Philips MRI jobs store equals the collector files on disk, for every system that
+reported in the last 7 days. DB through `q.js` (read-only session); files read from `/home/prod/…/files/` (read only).
+Evidence: `~/philips_mri_evidence/mri1b/integrity/` (README is the index; outputs hold counts, keys and device hours
+only: no message text, header values or IPs).
+
+### 7.1 File = DB
+
+| Source | Systems (7 d) | Result |
+|---|---|---|
+| `log.philips_mri_logcurrent` | 13 | **116/116 device hours equal** (file rows = DB rows); the excluded last hour, cut at the DB's last timestamp, equal on 13/13; undated rows equal. Rotation boundary 12-01..12-28: 324 of 342 system-days start by 00:01; each of the 18 late starts follows a day the system had stopped logging (off, not a lost file start). |
+| `mag.philips_mri_monitoring_data` (monitor) | 13 | 137 system × file pairs, **62,526 stored readings = 62,526 file records**: 0 gaps, 0 repeats. |
+| `rmmu_short` / `rmmu_long` / `rmmu_magnet` | 7 / 5 / 6 | Every in-scope file record is in the DB and every DB row is in a file, **except one system's long and magnet (§7.3)**. |
+| `log.stt_magnet`, `mag.stt_magnet` | 8 | 0 file records missing. 1 DB-only row: a 2013 record with a truncated message (27 of 42 chars) from a partial read on 11-10. |
+| `rmmu_history` | 3 | Not provable (§7.2). Not in v1. |
+
+Coverage: 53 MRI systems in inventory; 13 report logcurrent and monitor in 7 days (12 in 24 h). One more system has
+been silent on every source since 12-10 14:49; it joins the silent-systems report (`REPORT-PHILIPS-MRI-SILENT-SYSTEMS.md`).
+
+### 7.2 Copies and the dedupe keys (the extract's content hash)
+
+The 12-11 copy counts (§1.4) keyed on the position in the rolling window, so they were wrong. Whole tables by
+content key: **`rmmu_short` 4.1, `rmmu_long` 93, `rmmu_magnet` 118, `rmmu_history` 9.9, `log.stt_magnet` 2.0,
+`mag.stt_magnet` 2.0** copies per content. DB copies = the number of files holding a record (each file is stored once).
+
+| Table | Content key (lossless: 0 times with two contents) | Narrow key |
+|---|---|---|
+| `rmmu_short` | system, device time (year..hs), the 16 values | system + device time |
+| `rmmu_long` | as short, plus `dow` | system + device time |
+| `rmmu_magnet` | system, year..hs, event, data, descr | system + time + event |
+| `log.stt_magnet` | every field; **the extract hashes every field except `message`** (the truncated row then folds into its full copy) | system + date + time + `header_2` (0 conflicts in files) |
+| `mag.stt_magnet` | system, field, value, time | system + field + time |
+
+`rmmu_history` cannot be proven lossless: `time` is a 16-bit minute counter (step 15, wraps at 65,535 ≈ 45.5 days)
+with no date; the parser reads it as seconds past midnight and takes the date from the file name, so
+`host_datetime` is not the reading time and (system, time) repeats each wrap (7,001 narrow conflicts). Not in v1.
+
+### 7.3 Faults found, and fixed (hhm_rpp_philips, DEV; deploy is yours)
+
+1. **One system's `rmmu_long` and `rmmu_magnet`: 0 rows since July** (540 long readings and 671 magnet events missing,
+   all still on disk). Each capture stopped at one 2025-05-07 file: long had no record match ("Cannot generate an
+   INSERT from an empty array"); magnet had 2 garbled records (NULL `host_datetime`, NOT NULL violation). A file that
+   throws stopped the job and the cache never moved past it.
+   **Fix `2732570`:** each file parsed in its own `try`; records without a device time dropped and counted; a file
+   with no records or that cannot be parsed is logged and passed; the cache moves per stored file; a failed insert
+   stops the loop with the cache on the last stored file, so the next capture retries. **The next capture after
+   deploy reads the backlog from disk** (files after the cached name, in name order: Node's `readdir` sorts).
+   `rmmu_history.js` is unchanged (not in v1).
+2. **logcurrent / STT rotation (latent, not seen):** on a smaller file, `getFileData` read the whole new file and then
+   the byte delta too, so `tail -c-N` replaced the new file with its last |delta| bytes whenever the new file was
+   larger than half the old one. **Fix `2732570`:** the delta read runs only when the file grew.
+3. **PHI in run logs:** every logcurrent capture wrote its first and last row, message included, to
+   `util.app_run_logs.verbose_log`, and so did a NO MATCH or undated line. The CV eventlog parsers did the same with
+   memo and description. **Fix `764cc4d`:** notes name a row by date, time, type and ids (`util/row_ref.js`); NO MATCH
+   gives the line length. Rows already logged are untouched (PHI: keep, never expose); whether to purge old
+   `verbose_log` rows is the log owner's decision. The RMMU notes still carry the file header (site name, magnet
+   serial); no PHI, left as is.
+4. **Q10 NUL bytes** in monitor lines (§1.6): fixed `45c50e7`.
+
+Tests for each fail without the fix (`data_acquisition/__tests__/philips_mri_logcurrent.test.js`,
+`jobs/Philips/MRI/__tests__/`, `jobs/Philips/CV/__tests__/*_loop.test.js`).
+
+### 7.4 Read, not fixed (no loss seen in 7 days)
+
+- **Monitor pointer:** `awk` prints the lines after the first line that matches the cached timestamp. A timestamp that
+  repeats earlier in the file would repeat lines; a truncated or rotated file returns nothing and the pointer jumps
+  to the new last line (a gap). Monitor data feeds Magnet Health and the alert processor, not insights; left for its
+  owner.
+- `mag.philips_mri_monitoring_data` holds one aggregate per capture (trigger from `_agg`), not readings.
+- 1980-dated monitor rows: 1 in all history (2025-07-24); 0 in current files.
+
+**MRI-1b exit (§4):** independent counts equal on every reporting system; dedupe keys proven lossless (history aside);
+faults fixed with tests. Review: the Codex handoff `REVIEW-MRI-1-2-HANDOFF.md`.
 
 ---
 
