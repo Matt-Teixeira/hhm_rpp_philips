@@ -1,0 +1,45 @@
+"use strict";
+// Philips MRI magnet extract: independent verification (PLAN-PHILIPS-MRI-INSIGHTS.md §9.3). Per source, the distinct
+// contents are re-counted in SQL (SELECT DISTINCT over the content columns, the event map and time checks written in
+// SQL) per system x dim x value, without magnet.js, and compared with the extract's facts (the dry run's memory, or
+// insight.philips_mri_magnet_facts). Shared with the extract on purpose: the STT key list (reviewed data).
+// Output: counts, system ids and fixed dims only.
+const STT_KEYS = require("./stt_keys");
+
+const EVENTS = [["01", "RT_ON"], ["02", "RT_OFF"], ["03", "HM_ON"], ["04", "HM_OFF"], ["05", "FLD_ON"], ["06", "FLD_OFF"],
+  ["07", "PR_LO"], ["08", "PR_HI"], ["09", "HB_ON"], ["10", "HB_OFF"], ["11", "ERDU"]];
+const EVENT_NAME = `CASE btrim(event) ${EVENTS.map(([c, n]) => `WHEN '${c}' THEN '${n}'`).join(" ")} END`;
+const VALID_TIME = `year BETWEEN 1990 AND 2100 AND mo BETWEEN 1 AND 12 AND hr BETWEEN 0 AND 23 AND mn BETWEEN 0 AND 59
+  AND ss BETWEEN 0 AND 59 AND hs BETWEEN 0 AND 99 AND dy >= 1
+  AND dy <= CASE WHEN year BETWEEN 1990 AND 2100 AND mo BETWEEN 1 AND 12
+                 THEN extract(day FROM make_date(year, mo, 1) + interval '1 month' - interval '1 day') ELSE 0 END`;
+
+const SQL = {
+  rmmu_magnet: `
+    WITH d AS (SELECT DISTINCT system_id, year, mo, dy, hr, mn, ss, hs, event, data, descr FROM mag.philips_mri_rmmu_magnet)
+    SELECT system_id, ${EVENT_NAME} AS dim, '' AS value, count(*)::bigint AS n
+    FROM d WHERE ${EVENT_NAME} IS NOT NULL AND btrim(descr) = ${EVENT_NAME} AND ${VALID_TIME}
+    GROUP BY 1, 2`,
+  stt_magnet: `
+    WITH d AS (SELECT DISTINCT system_id, host_date, host_time, header_1, header_2, category, status_value, test_result_2, test_result
+               FROM log.stt_magnet WHERE btrim(test_result) IN ('Error', 'Passed') AND host_date IS NOT NULL AND host_time IS NOT NULL)
+    SELECT system_id, CASE WHEN header_2 = ANY($1::text[]) THEN header_2 ELSE 'other' END AS dim,
+           CASE btrim(test_result) WHEN 'Error' THEN '1' ELSE '0' END AS value, count(*)::bigint AS n
+    FROM d GROUP BY 1, 2, 3`,
+};
+const STORED_SQL = `SELECT system_id, dim, coalesce(value_num::int::text, '') AS value, count(*)::bigint AS n
+  FROM insight.philips_mri_magnet_facts WHERE source = $1 GROUP BY 1, 2, 3`;
+
+const to_map = (rows) => new Map(rows.map((r) => [`${r.system_id}|${r.dim}|${r.value}`, Number(r.n)]));
+const expected = async (c, source) => to_map(await c.any(SQL[source], [[...STT_KEYS]]));
+const stored = async (c, source) => to_map(await c.any(STORED_SQL, [source]));
+
+// got / want: Map 'system|dim|value' -> n
+function compare(got, want) {
+  const diffs = [];
+  const keys = [...new Set([...got.keys(), ...want.keys()])].sort();
+  for (const k of keys) if ((got.get(k) || 0) !== (want.get(k) || 0)) diffs.push({ key: k, extract: got.get(k) || 0, sql: want.get(k) || 0 });
+  return { cells: keys.length, facts: [...want.values()].reduce((a, b) => a + b, 0), diffs };
+}
+
+module.exports = { expected, stored, compare, SQL, EVENTS };

@@ -189,11 +189,14 @@ async function catalog_diff(c) {
   return { ok: JSON.stringify(want) === JSON.stringify(got), missing: want.filter((x) => !got.includes(x)), extra: got.filter((x) => !want.includes(x)) };
 }
 
-async function preflight(c, { mode }) {
+// sources: the tables this run reads (the magnet extract adds mag.philips_mri_rmmu_magnet and log.stt_magnet).
+async function preflight(c, { mode, sources = [SRC] }) {
+  for (const t of sources) if (!/^[a-z_]+\.[a-z_]+$/.test(t)) throw new Error("pmr: a source table name");
   const who = await c.one(`SELECT current_user AS u, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS su,
-                                  has_table_privilege('${SRC}', 'SELECT') AS can_read,
+                                  ${sources.map((t, i) => `has_table_privilege('${t}', 'SELECT') AS can_read_${i}`).join(", ")},
                                   to_regclass('insight.philips_mri_facts') IS NOT NULL AS has_013`);
-  if (!who.can_read) throw new Error(`${who.u} has no SELECT on ${SRC} (plan §8.2 grants): grant it first`);
+  const no = sources.filter((t, i) => !who[`can_read_${i}`]);
+  if (no.length) throw new Error(`${who.u} has no SELECT on ${no.join(", ")} (plan §8.2 grants): grant it first`);
   const out = { user: who.u, has_013: who.has_013 };
   if (mode === "apply") {
     if (who.u !== process.env.INSIGHT_PG_USER || who.su) throw new Error(`refusing: connected as ${who.u}, expected the limited ${process.env.INSIGHT_PG_USER}`);

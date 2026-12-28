@@ -92,7 +92,7 @@ test("Codex P2-13: the catalog check compares customer_visible (every pmr.* metr
 test("Codex P2-13 / P3-3: apply refuses version 13 without the facts table, and a watermark with no captures row", async () => {
   process.env.INSIGHT_PG_USER = "insight_writer";
   const base = (has_013, w, any_capture) => conn([
-    [/current_user AS u/, { u: "insight_writer", su: false, can_read: true, has_013 }],
+    [/current_user AS u/, { u: "insight_writer", su: false, can_read_0: true, has_013 }],
     [/schema_migrations/, { v: 13 }],
     [/any_capture/, { w, any_capture }],
     [/metric_catalog/, catalog_rows()],
@@ -102,4 +102,11 @@ test("Codex P2-13 / P3-3: apply refuses version 13 without the facts table, and 
   const ok = await L.preflight(base(true, "500", true), { mode: "apply" });
   assert.deepStrictEqual([ok.schema_version, ok.catalog.ok], [13, true]);
   assert.strictEqual((await L.preflight(base(true, null, false), { mode: "apply" })).catalog.ok, true, "a first run: no job row yet");
+});
+
+test("preflight: every source table the run reads needs SELECT (the magnet extract names its two)", async () => {
+  const c = conn([[/current_user AS u/, (sql) => ({ u: "insight_writer", su: false, can_read_0: true, can_read_1: false, has_013: true, sql })]]);
+  await assert.rejects(L.preflight(c, { mode: "dry-run", sources: ["mag.philips_mri_rmmu_magnet", "log.stt_magnet"] }), /no SELECT on log\.stt_magnet/);
+  assert.match(c.log[0], /has_table_privilege\('mag\.philips_mri_rmmu_magnet', 'SELECT'\) AS can_read_0, has_table_privilege\('log\.stt_magnet', 'SELECT'\) AS can_read_1/);
+  await assert.rejects(L.preflight(c, { mode: "dry-run", sources: ["x; drop"] }), /source table name/);
 });

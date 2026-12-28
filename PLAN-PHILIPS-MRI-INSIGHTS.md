@@ -508,6 +508,24 @@ As Philips CV's extract (CV §8.4, §10.4), changed where logcurrent is simpler 
   by file name), so a row committed below the watermark after a later id must still be read: each run re-reads the
   source rows captured since the last successful run minus one day (bounded, cheap: ≈ 1 M rows in all history),
   content-hashed like the rest, so a replay adds only what is new.
+- **Built 2026-12-28** (`insight/philips_mri/magnet.js`, `verify_magnet.js`, `stt_keys.js`; `cli.js magnet` /
+  `magnet --apply` / `magnet-verify`):
+  - **RMMU:** dim = the event name from the fixed code map 01–11. The 12 / 13 / 14 value record is skipped (Magnet
+    Health). A code whose name doesn't match is skipped, and so is an impossible device time.
+  - **STT:** dim = `header_2` from the 72 keys in the table (`review1/out/04`), else `other`. Every `test_result` is
+    `Error` or `Passed`. A numeric value hashes as SQL numeric (12.50 = 12.5).
+  - **Runs:** one job_state row per source (`philips_mri_rmmu_magnet`, `philips_mri_stt_magnet`), id batches of
+    50,000, each in one transaction with its watermark. The replay runs since one day before the last successful run.
+  - **Read-only dry run on prod, full history** (`review1/dry/02_magnet_full.json`, 27 s):
+    - RMMU: 573,415 rows → **3,146 distinct events** (= the 4,871 of codes plan §8 less the 575 He / power triples);
+      252,486 value-record rows skipped.
+    - STT: 488,591 rows → **247,183 distinct results** (codes plan Q23: 247 k).
+    - Both equal the independent SQL per system × dim × value (43 + 481 cells, 0 differences).
+  - **Local PG14, synthetic** (`review1/pg/magnet_apply.js`): a second apply adds 0, a late row below the watermark is
+    replayed, stored = SQL.
+  - **A bug the local check found:** `SELECT id::text AS id … ORDER BY id` sorts the text alias ("10" before "9"), so
+    an id scan would skip rows once ids differ in length. Fixed with `ORDER BY src.id`, plus a test. On prod every id
+    has the same length today, so the first dry run happened to be complete.
 
 ### 9.4 Load and backfill (the alert processor reads logcurrent live)
 

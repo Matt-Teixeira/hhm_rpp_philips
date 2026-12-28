@@ -15,6 +15,12 @@
 //       READ-ONLY without --apply: the groups captured since --from (default: the earlier of 3 days ago and one day
 //       before the last successful reconcile --apply) whose source (rows, max id) differs from their captures row.
 //       With --apply (confirmation as above): re-reads them; the watermark doesn't move.
+//   node insight/philips_mri/cli.js magnet [--source rmmu_magnet|stt_magnet] [--apply]
+//       The magnet extract (plan §9.3). READ-ONLY without --apply: every source row into memory, content-deduped, and
+//       compared with the independent SQL (verify_magnet.js) per system x dim x value. With --apply (confirmation
+//       as above): from each source's watermark, plus the replay since the last successful run.
+//   node insight/philips_mri/cli.js magnet-verify [--source S]
+//       READ-ONLY. insight.philips_mri_magnet_facts against the independent SQL.
 // Times: an ISO date (UTC midnight) or a time WITH a zone (Z or +hh:mm); both are sent to SQL as UTC (P3-4).
 // Exit status: 0 clean, 2 when a dry run or verify finds a difference (the report is still printed), 1 on failure.
 // Output: counts, system ids, metric keys and closed dims only (Q5, Q21).
@@ -33,7 +39,7 @@ const utc = (k, v) => {
 function args(argv, now = new Date()) {
   const a = { cmd: "dry-run", apply: false, system: null, batches: null, from: null, to: null };
   let i = 0;
-  if (["verify", "reconcile"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
+  if (["verify", "reconcile", "magnet", "magnet-verify"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
   const val = (k) => { const v = argv[++i]; if (v === undefined) throw new Error(`${k} needs a value`); return v; };
   for (; i < argv.length; i++) {
     const k = argv[i];
@@ -41,11 +47,18 @@ function args(argv, now = new Date()) {
     else if (k === "--apply") a.apply = true;
     else if (k === "--system") { a.system = val(k); if (!/^[A-Z0-9_]+$/.test(a.system)) throw new Error("--system needs a system id"); }
     else if (k === "--batches") { const v = val(k); if (!/^[1-9]\d*$/.test(v)) throw new Error("--batches needs a positive integer"); a.batches = Number(v); }
+    else if (k === "--source") { a.source = val(k); if (!["rmmu_magnet", "stt_magnet"].includes(a.source)) throw new Error("--source is rmmu_magnet or stt_magnet"); }
     else if (k === "--from") a.from = utc(k, val(k));
     else if (k === "--to") a.to = utc(k, val(k));
     else throw new Error(`unknown argument ${k}`);
   }
   if (argv.includes("--dry-run") && a.apply) throw new Error("--dry-run and --apply exclude each other");
+  if (a.source && !a.cmd.startsWith("magnet")) throw new Error("--source is for magnet and magnet-verify");
+  if (a.cmd.startsWith("magnet")) {
+    if (a.batches || a.from || a.to || a.system) throw new Error(`${a.cmd} takes only --source${a.cmd === "magnet" ? " and --apply" : ""}`);
+    if (a.cmd === "magnet-verify" && a.apply) throw new Error("magnet-verify is read-only");
+    return a;
+  }
   if (a.cmd === "dry-run" && a.apply) a.cmd = "apply";
   if (a.cmd === "apply" && (a.from || a.to)) throw new Error("--apply works from the watermark: no --from / --to");
   if (a.cmd === "verify" && (a.apply || a.batches || !a.from || !a.to)) throw new Error("verify takes --from, --to and optionally --system");
@@ -96,6 +109,28 @@ function report(V, cells_got, sev_got, groups, want) {
   };
 }
 
+const magnet_sources = (a) => (a.source ? [a.source] : ["rmmu_magnet", "stt_magnet"]);
+
+// READ-ONLY magnet dry run / verify: one snapshot per source. -> { sources: { s: { read, facts, skips, compared, n_diffs, diffs } } }
+async function magnet_check(db, pgp, a, log = () => {}) {
+  const M = require("./magnet");
+  const VM = require("./verify_magnet");
+  const out = { cmd: a.cmd, sources: {} };
+  for (const s of magnet_sources(a)) {
+    out.sources[s] = await db.tx(ro_tx(pgp), async (c) => {
+      const want = await VM.expected(c, s);
+      if (a.cmd === "magnet-verify") { const r = VM.compare(await VM.stored(c, s), want); return { compared: r.cells, facts: r.facts, n_diffs: r.diffs.length, diffs: r.diffs.slice(0, 30) }; }
+      const t0 = Date.now();
+      const d = await M.dry_source(c, s);
+      log(`  ${s}: ${d.read} rows, ${d.facts.size} distinct facts (${Date.now() - t0} ms)`);
+      const r = VM.compare(M.cells_of(d.facts.values()), want);
+      return { read: d.read, facts: d.facts.size, skips: d.skips, compared: r.cells, n_diffs: r.diffs.length, diffs: r.diffs.slice(0, 30) };
+    });
+  }
+  return out;
+}
+const magnet_clean = (r) => Object.values(r.sources).every((x) => x.n_diffs === 0);
+
 function ask(q) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
   return new Promise((res) => rl.question(q, (x) => { rl.close(); res(x.trim()); }));
@@ -114,9 +149,10 @@ async function main(argv) {
   const print = (x) => process.stdout.write(JSON.stringify(x, null, 1) + "\n");
   const log = (m) => process.stderr.write(m + "\n");
   try {
-    if (a.cmd === "dry-run" || a.cmd === "verify" || (a.cmd === "reconcile" && !a.apply)) {
+    if (a.cmd === "dry-run" || a.cmd === "verify" || a.cmd === "magnet-verify" || ((a.cmd === "reconcile" || a.cmd === "magnet") && !a.apply)) {
       const db = connect("readonly", { applicationName: "insight-philips-mri", statementTimeoutMs: 600000 });
       try {
+        if (a.cmd === "magnet" || a.cmd === "magnet-verify") { const r = await magnet_check(db, pgp, a, log); print(r); return magnet_clean(r) ? 0 : 2; }
         if (a.cmd === "reconcile") { const { reconcile_plan } = require("./load"); print(await db.tx(ro_tx(pgp), (c) => reconcile_plan(c, { from: a.from }))); return 0; }
         const r = a.cmd === "dry-run" ? await dry_run(db, pgp, { ...a, log }) : await verify(db, pgp, a);
         print(r);
@@ -129,8 +165,14 @@ async function main(argv) {
       await confirm(db);
       const run_id = crypto.randomUUID();
       const r = await L.with_lock(db, async (conn) => {
-        const pre = await L.preflight(conn, { mode: "apply" });
+        const pre = await L.preflight(conn, { mode: "apply", sources: a.cmd === "magnet" ? magnet_sources(a).map((x) => require("./magnet").SOURCES[x].table) : undefined });
         if (a.cmd === "apply") return { preflight: pre, ...(await L.extract_step(conn, { run_id, system: a.system, max_batches: a.batches, log, safe_message })) };
+        if (a.cmd === "magnet") {
+          const M = require("./magnet");
+          const out = { preflight: pre, sources: {} };
+          for (const s of magnet_sources(a)) out.sources[s] = await M.apply_source(conn, L, s, { run_id, log });
+          return out;
+        }
         const started_at = new Date();
         const plan = await L.reconcile_plan(conn, { from: a.from, now: started_at });
         let out = { preflight: pre, reconcile: plan };
@@ -152,4 +194,4 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
-module.exports = { args, dry_run, verify, main, report, utc };
+module.exports = { args, dry_run, verify, main, report, utc, magnet_check, magnet_clean };
