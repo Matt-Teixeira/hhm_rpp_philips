@@ -12,6 +12,11 @@ const {
   tag: { cal, det, cat, seq, qaf }
 } = require("../utils/logger/enums");
 
+// Some monitor files hold runs of NUL bytes written by the device. A NUL in a run-log note breaks every
+// reader of app_run_logs (jsonb refuses \u0000), so it is stripped before logging and before caching.
+// Parsing is unchanged: the delta is found from the datetime matched out of the cached line.
+const strip_nul = (s) => (typeof s === "string" ? s.replace(/\u0000/g, "") : s);
+
 class PHILIPS_MRI_MONITORING {
   constructor(job_id, sysConfigData, run_log) {
     this.job_id = job_id;
@@ -70,7 +75,9 @@ class PHILIPS_MRI_MONITORING {
       null
     );
 
-    let last_line = await getRedisLine(this.sme, file.file_name, this.run_log);
+    let last_line = strip_nul(
+      await getRedisLine(this.sme, file.file_name, this.run_log)
+    );
 
     note.last_line = last_line;
     await addLogEvent(
@@ -119,9 +126,8 @@ class PHILIPS_MRI_MONITORING {
       file: file_name
     };
     try {
-      const last_line = await exec_tail_last_line(
-        this.exec_tail_path,
-        complete_file_path
+      const last_line = strip_nul(
+        await exec_tail_last_line(this.exec_tail_path, complete_file_path)
       );
 
       console.log("\nLAST LINE IN FILE TO SAVE TO REDIS");
@@ -154,6 +160,7 @@ class PHILIPS_MRI_MONITORING {
   }
 
   async update_redis_monitor_line(file_name, line) {
+    line = strip_nul(line);
     let note = {
       job_id: this.job_id,
       sme: this.sme,
@@ -246,5 +253,6 @@ class PHILIPS_MRI_MONITORING {
 }
 
 module.exports = PHILIPS_MRI_MONITORING;
+module.exports.strip_nul = strip_nul;
 
 // grep -P -na "2023-01-03\t15:38:35\t0\t00000\t " monitor_magnet_quench.dat | cut -d : -f 1
