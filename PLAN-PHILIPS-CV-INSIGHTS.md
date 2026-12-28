@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-28):** **CV-5 CLOSED** (§10.14) and **CV-4 CLOSED** (§12.9): on prod, five clean days, `verify-findings` PASS 99 = 99. **CV-6b built and reviewed** (§12.10–§12.11, `reports` `d0a0df5` on DEV): findings on the viewer; the review is closed (0 P1, all fixed); verify 0 differences, 29 / 29 probes. Next: your look at the page. After that, Philips CV insights are complete.
+**Done (2026-12-28): Philips CV insights are complete** (§12.12). The stage and findings run on prod (§10.14, §12.9). The viewer with findings is built and reviewed, and you OK'd the page (§12.10–§12.12, `reports` `d0a0df5`). Left, and not code: the field-service questions (§5, the note after Q86).
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -2610,3 +2610,19 @@ Fixes: `reports` `d0a0df5` (DEV).
 
 The findings converged with no P1, so the review is closed (no confirmation round). **Next: your look at the page;
 then Philips CV insights are complete.**
+
+### 12.12 Philips CV insights complete (2026-12-28)
+
+**Page OK (you, 2026-12-28)**, on the rebuild of 2026-12-28 (`reports` `d0a0df5`). Every phase is done:
+- CV-0 and CV-2a: decided and mapped.
+- CV-1b: ingest fixed.
+- CV-1 / CV-2 / CV-3: schema, extract and derive.
+- CV-5: the stage, on prod.
+- CV-4: findings, on prod.
+- CV-6 / CV-6b: the viewer, with findings.
+
+What stays running on prod:
+- the `PHILIPS_CV` stage, with its findings step (rollback as in PROD-STEPS-CV5 / PROD-STEPS-CV4);
+- the page, built on demand with `npm run report:philips-cv` in `reports` (not scheduled, not e-mailed).
+
+Open, and not code: the field-service questions in §5 and §12.5 (the note after Q86).
