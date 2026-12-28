@@ -22,6 +22,12 @@
 //   node insight/philips_mri/cli.js start-watermark --to DATE [--apply]
 //       READ-ONLY without --apply: the watermark the regular extract would start from after a backfill through the
 //       day before --to. With --apply: writes it; refused while the extract already has one or the backfill is short.
+//   node insight/philips_mri/cli.js derive [--apply [--full]]
+//       MRI-3 (plan §10). Without --apply: the REHEARSAL, one transaction rolled back (full rebuild twice, the
+//       pending-days path, derive-verify on the uncommitted rows); asks for the database name. With --apply
+//       (confirmation as above): the pending days (or every system with --full), the families if owed.
+//   node insight/philips_mri/cli.js derive-verify
+//       READ-ONLY. Daily, families, the leak check and the capabilities query against independent SQL / JS.
 //   node insight/philips_mri/cli.js magnet [--source rmmu_magnet|stt_magnet] [--apply]
 //       The magnet extract (plan §9.3). READ-ONLY without --apply: every source row into memory, content-deduped, and
 //       compared with the independent SQL (verify_magnet.js) per system x dim x value. With --apply (confirmation
@@ -46,12 +52,13 @@ const utc = (k, v) => {
 function args(argv, now = new Date()) {
   const a = { cmd: "dry-run", apply: false, system: null, batches: null, from: null, to: null };
   let i = 0;
-  if (["verify", "reconcile", "magnet", "magnet-verify", "backfill", "start-watermark"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
+  if (["verify", "reconcile", "magnet", "magnet-verify", "backfill", "start-watermark", "derive", "derive-verify"].includes(argv[0])) { a.cmd = argv[0]; i = 1; }
   const val = (k) => { const v = argv[++i]; if (v === undefined) throw new Error(`${k} needs a value`); return v; };
   for (; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--dry-run") { if (a.cmd !== "dry-run") throw new Error("--dry-run is the default command only"); }
     else if (k === "--apply") a.apply = true;
+    else if (k === "--full") a.full = true;
     else if (k === "--system") { a.system = val(k); if (!/^[A-Z0-9_]+$/.test(a.system)) throw new Error("--system needs a system id"); }
     else if (k === "--batches") { const v = val(k); if (!/^[1-9]\d*$/.test(v)) throw new Error("--batches needs a positive integer"); a.batches = Number(v); }
     else if (k === "--source") { a.source = val(k); if (!["rmmu_magnet", "stt_magnet"].includes(a.source)) throw new Error("--source is rmmu_magnet or stt_magnet"); }
@@ -66,6 +73,13 @@ function args(argv, now = new Date()) {
   if (a.cmd.startsWith("magnet")) {
     if (a.batches || a.from || a.to || a.system) throw new Error(`${a.cmd} takes only --source${a.cmd === "magnet" ? " and --apply" : ""}`);
     if (a.cmd === "magnet-verify" && a.apply) throw new Error("magnet-verify is read-only");
+    return a;
+  }
+  if (a.full && a.cmd !== "derive") throw new Error("--full is only for derive");
+  if (a.cmd === "derive" || a.cmd === "derive-verify") {
+    if (argv.slice(1).some((x) => !["--apply", "--full"].includes(x))) throw new Error(`${a.cmd} takes only --apply and --full`);
+    if (a.cmd === "derive-verify" && argv.length > 1) throw new Error("derive-verify takes no options");
+    if (a.full && !a.apply) throw new Error("--full needs --apply (the rehearsal always rebuilds in full)");
     return a;
   }
   if ((a.days || a.pause_ms !== undefined) && !(a.cmd === "backfill" && a.apply)) throw new Error("--days and --pause-ms are for backfill --apply");
@@ -170,6 +184,27 @@ async function main(argv) {
   const print = (x) => process.stdout.write(JSON.stringify(x, null, 1) + "\n");
   const log = (m) => process.stderr.write(m + "\n");
   try {
+    if (a.cmd === "derive-verify") {
+      const db = connect("readonly", { applicationName: "insight-philips-mri", statementTimeoutMs: 600000 });
+      try {
+        const r = await db.tx(ro_tx(pgp), (c) => require("./verify_derive").verify_derive(c));
+        print(r);
+        return r.clean ? 0 : 2;
+      } finally { await db.$pool.end(); }
+    }
+    if (a.cmd === "derive") {
+      const db = connect("writer", { applicationName: "insight-philips-mri", statementTimeoutMs: 600000 });
+      try {
+        await confirm(db);
+        const { run_derive } = require("./derive");
+        const { verify_derive } = require("./verify_derive");
+        const r = await run_derive(db, { mode: a.apply ? "apply" : "rehearse", full: !!a.full, run_id: crypto.randomUUID(), verify: verify_derive, log, safe_message });
+        print(r);
+        if (r.skipped) return 1;
+        if (!a.apply) return r.second_pass_identical && r.pending_days_identical && r.verified && r.verified.clean ? 0 : 2;
+        return 0;
+      } finally { await db.$pool.end(); }
+    }
     if (a.cmd === "dry-run" || a.cmd === "verify" || a.cmd === "magnet-verify" || (["reconcile", "magnet", "backfill", "start-watermark"].includes(a.cmd) && !a.apply)) {
       const db = connect("readonly", { applicationName: "insight-philips-mri", statementTimeoutMs: 600000 });
       try {

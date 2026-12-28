@@ -15,6 +15,7 @@ const crypto = require("crypto");
 const { pgp } = require("../db");
 const { RULE_VERSION } = require("./rules");
 const STT_KEYS = require("./stt_keys");
+const { record_pending } = require("./pending");
 
 const RMMU_EVENTS = Object.freeze({ "01": "RT_ON", "02": "RT_OFF", "03": "HM_ON", "04": "HM_OFF", "05": "FLD_ON", "06": "FLD_OFF",
   "07": "PR_LO", "08": "PR_HI", "09": "HB_ON", "10": "HB_OFF", "11": "ERDU" });
@@ -100,12 +101,17 @@ const FACT_CS = new pgp.helpers.ColumnSet([
   "first_source_id", { name: "first_capture_datetime", cast: "timestamptz" },
 ], { table: new pgp.helpers.TableName({ table: "philips_mri_magnet_facts", schema: "insight" }) });
 
+// Inserts new content only; the device days of the inserted facts go to derive's pending (§10.2), same transaction.
 async function put_facts(t, facts) {
   let inserted = 0;
+  const days = new Map();
   for (let i = 0; i < facts.length; i += 5000) {
-    const r = await t.result(`${pgp.helpers.insert(facts.slice(i, i + 5000), FACT_CS)} ON CONFLICT (system_id, source, event_hash) DO NOTHING`);
-    inserted += r.rowCount;
+    const r = await t.any(`${pgp.helpers.insert(facts.slice(i, i + 5000), FACT_CS)} ON CONFLICT (system_id, source, event_hash) DO NOTHING
+                           RETURNING system_id, to_char(host_local, 'YYYY-MM-DD') AS d`);
+    inserted += r.length;
+    for (const x of r) { if (!days.has(x.system_id)) days.set(x.system_id, new Set()); days.get(x.system_id).add(x.d); }
   }
+  for (const s of [...days.keys()].sort()) await record_pending(t, s, [...days.get(s)].sort());
   return inserted;
 }
 

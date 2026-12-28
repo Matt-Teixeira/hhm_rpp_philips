@@ -17,6 +17,7 @@
 const { pgp } = require("../db");
 const { RULE_VERSION, REGISTRY, NEEDLES, QUOTES, SEVERE_TYPES, ET_SQL } = require("./rules");
 const { build_group, new_skipped, HISTORY_START, PART_END } = require("./extract");
+const { record_pending } = require("./pending");
 
 const JOB = "philips_mri_extract";
 const RECONCILE_JOB = "philips_mri_reconcile"; // job_state row: when the last reconcile --apply ran (P2-8)
@@ -135,15 +136,21 @@ function db_store(t) {
                       max_id = EXCLUDED.max_id, lo = EXCLUDED.lo, hi = EXCLUDED.hi, skipped = EXCLUDED.skipped,
                       rule_version = EXCLUDED.rule_version, extracted_at = now()`,
       [c.system_id, c.capture_datetime, c.rows_read, c.min_id, c.max_id, c.lo, c.hi, JSON.stringify(c.skipped), RULE_VERSION]);
-      await t.none("DELETE FROM insight.philips_mri_tallies WHERE system_id = $1 AND capture_datetime = $2::timestamptz", [c.system_id, c.capture_datetime]);
+      // derive's pending days (§10.2): the days of the tallies replaced and written, and of the facts inserted
+      const days = new Set(b.tallies.map((x) => x.local_day));
+      const old = await t.any("DELETE FROM insight.philips_mri_tallies WHERE system_id = $1 AND capture_datetime = $2::timestamptz RETURNING to_char(local_day, 'YYYY-MM-DD') AS d",
+        [c.system_id, c.capture_datetime]);
+      for (const x of old) days.add(x.d);
       for (let i = 0; i < b.tallies.length; i += CHUNK) await t.none(pgp.helpers.insert(b.tallies.slice(i, i + CHUNK), TALLY_CS));
       let inserted = 0;
       for (let i = 0; i < b.facts.length; i += CHUNK) {
-        const r = await t.result(`${pgp.helpers.insert(b.facts.slice(i, i + CHUNK), FACT_CS)}
-          ON CONFLICT (source_id, source_capture_datetime, metric_key, dim, host_local) DO NOTHING`);
-        inserted += r.rowCount;
+        const r = await t.any(`${pgp.helpers.insert(b.facts.slice(i, i + CHUNK), FACT_CS)}
+          ON CONFLICT (source_id, source_capture_datetime, metric_key, dim, host_local) DO NOTHING RETURNING to_char(host_local, 'YYYY-MM-DD') AS d`);
+        inserted += r.length;
+        for (const x of r) days.add(x.d);
       }
-      return { inserted, existing: b.facts.length - inserted };
+      await record_pending(t, c.system_id, [...days].sort());
+      return { inserted, existing: b.facts.length - inserted, days: days.size };
     },
   };
 }
@@ -193,7 +200,7 @@ async function catalog_diff(c) {
 async function preflight(c, { mode, sources = [SRC] }) {
   for (const t of sources) if (!/^[a-z_]+\.[a-z_]+$/.test(t)) throw new Error("pmr: a source table name");
   const who = await c.one(`SELECT current_user AS u, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS su,
-                                  ${sources.map((t, i) => `has_table_privilege('${t}', 'SELECT') AS can_read_${i}`).join(", ")},
+                                  ${sources.map((t, i) => `has_table_privilege('${t}', 'SELECT') AS can_read_${i}, `).join("")}
                                   to_regclass('insight.philips_mri_facts') IS NOT NULL AS has_013`);
   const no = sources.filter((t, i) => !who[`can_read_${i}`]);
   if (no.length) throw new Error(`${who.u} has no SELECT on ${no.join(", ")} (plan §8.2 grants): grant it first`);

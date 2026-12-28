@@ -47,6 +47,7 @@ test("Codex P2-7: every batch runs in one REPEATABLE READ transaction", async ()
     [/WHERE id > \$1/, groups],
     [/unnest\(\$1::text\[\], \$2::timestamptz\[\]\) AS k/, [{ system_id: "S", g: groups[0].g, n: 2, max_id: "102" }]],
     [/FROM insight.philips_mri_captures/, []],
+    [/DELETE FROM insight.philips_mri_tallies/, []],
     [/GROUP BY 1, 2, 3, 4/, [{ day: "2026-12-27", event_type: "I", subsystem: "RECON", row_type: "D", n: 2, min_id: "101", max_id: "102", lo: "2026-12-27T10:00:00.000000", hi: "2026-12-27T10:00:01.000000" }]],
     [/ILIKE ANY/, []],
   ]);
@@ -131,13 +132,14 @@ function bf_conn(byDay, { fail_on = null, job = null } = {}) {
     [/capture_datetime >= \$1::timestamptz AND capture_datetime < \$2/, () => byDay[c.day] || []],
     [/unnest\(\$1::text\[\], \$2::timestamptz\[\]\) AS k/, () => (byDay[c.day] || []).map((x) => ({ system_id: x.system_id, g: x.g, n: 1, max_id: x.max_id }))],
     [/FROM insight.philips_mri_captures/, []],
+    [/DELETE FROM insight.philips_mri_tallies/, []],
     [/GROUP BY 1, 2, 3, 4/, () => { if (fail_on && c.day === fail_on) throw new Error("boom"); return [{ day: c.day, event_type: "I", subsystem: "RECON", row_type: "D", n: 1, min_id: "1", max_id: "1", lo: `${c.day}T01:00:00.000000`, hi: `${c.day}T01:00:00.000000` }]; }],
     [/ILIKE ANY/, []],
   ]);
   const any = c.any, one = c.one, oneOrNone = c.oneOrNone, none = c.none;
   c.any = (sql, p) => { if (/capture_datetime < \$2/.test(sql)) c.day = p[0].slice(0, 10); return any(sql, p); };
   c.oneOrNone = (sql, p) => { jobs.__read = jobs[p[0]] || null; return oneOrNone(sql, p); };
-  c.none = (sql, p) => { if (/INSERT INTO insight.job_state/.test(sql)) { writes.push({ job: p[0], status: p[4], stats: JSON.parse(p[5]) }); jobs[p[0]] = { watermark_id: String(p[1]), last_run_status: p[4], last_run_stats: JSON.parse(p[5]) }; } return none(sql, p); };
+  c.none = (sql, p) => { if (/INSERT INTO insight.job_state/.test(sql) && p.length >= 6) { writes.push({ job: p[0], status: p[4], stats: JSON.parse(p[5]) }); jobs[p[0]] = { watermark_id: String(p[1]), last_run_status: p[4], last_run_stats: JSON.parse(p[5]) }; } return none(sql, p); };
   c.writes = writes; c.jobs = jobs; c.g_of = g_of;
   return c;
 }
@@ -195,4 +197,28 @@ test("start-watermark: refused while the extract has a watermark or the backfill
   const w = await L.set_start_watermark(ok, { to: "2026-12-28", run_id: "r" });
   assert.strictEqual(w.watermark, 5000);
   assert.ok(ok.log.some((q) => typeof q === "string" && /INSERT INTO insight.job_state/.test(q)));
+});
+
+test("put_group records derive's pending days in its transaction: tallies written and replaced, facts inserted (not the existing)", async () => {
+  const pend = [];
+  const t = {
+    async none(sql, p) { if (/INSERT INTO insight.job_state/.test(sql)) pend.push(JSON.parse(p[1])); },
+    async oneOrNone(sql) { assert.match(sql, /FOR UPDATE/); return null; },
+    async any(sql) {
+      if (/^DELETE FROM insight.philips_mri_tallies/.test(sql)) return [{ d: "2026-12-20" }];
+      if (/^insert into "insight"."philips_mri_facts"/i.test(sql)) return [{ d: "2026-12-22" }]; // one of two inserted
+      throw new Error(sql);
+    },
+  };
+  const b = {
+    capture: { system_id: "S", capture_datetime: "2026-12-28T00:18:00.000000Z", rows_read: 3, min_id: 1, max_id: 3, lo: null, hi: null, skipped: {} },
+    tallies: [{ system_id: "S", capture_datetime: "2026-12-28T00:18:00.000000Z", local_day: "2026-12-21", metric_key: "pmr.trace", dim: "I|other", n: 1 }],
+    facts: [
+      { system_id: "S", host_local: "2026-12-22T10:00:00.000000", metric_key: "pmr.error", dim: "other|other", value_num: null, rule_version: 1, source_id: 1, source_capture_datetime: "2026-12-28T00:18:00.000000Z" },
+      { system_id: "S", host_local: "2026-12-23T10:00:00.000000", metric_key: "pmr.error", dim: "other|other", value_num: null, rule_version: 1, source_id: 2, source_capture_datetime: "2026-12-28T00:18:00.000000Z" },
+    ],
+  };
+  const w = await L.db_store(t).put_group(b);
+  assert.deepStrictEqual([w.inserted, w.existing], [1, 1]);
+  assert.deepStrictEqual(pend, [{ S: ["2026-12-20", "2026-12-21", "2026-12-22"] }]);
 });

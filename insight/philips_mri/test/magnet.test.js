@@ -72,14 +72,22 @@ test("apply_source: the replay below the watermark, then id batches, each with i
   const log = [];
   const t = {
     async any(sql, p) {
+      if (/^insert into "insight"/i.test(sql)) {
+        assert.match(sql, /ON CONFLICT \(system_id, source, event_hash\) DO NOTHING\s+RETURNING system_id, to_char\(host_local, 'YYYY-MM-DD'\) AS d$/);
+        const n = (sql.match(/\('S1'/g) || []).length;
+        log.push(["insert", n]);
+        return Array.from({ length: n }, () => ({ system_id: "S1", d: "2026-02-02" }));
+      }
       if (/capture_datetime >= \$1/.test(sql)) { log.push(["replay", p]); return [rm({ id: "50", hs: 77 })]; }
       log.push(["after", p]);
       return rows.filter((r) => Number(r.id) > p[0]).slice(0, p[1]);
     },
-    async result(sql) { assert.match(sql, /ON CONFLICT \(system_id, source, event_hash\) DO NOTHING$/); log.push(["insert", (sql.match(/\('S1'/g) || []).length]); return { rowCount: (sql.match(/\('S1'/g) || []).length }; },
+    async oneOrNone(sql, p) { assert.match(sql, /FOR UPDATE/); return pend.length ? { p: pend[pend.length - 1] } : null; },
+    async none(sql, p) { if (/INSERT INTO insight.job_state/.test(sql)) { assert.strictEqual(p[0], "philips_mri_derive"); pend.push(JSON.parse(p[1])); } },
     async tx(mode, fn) { if (typeof mode === "function") return mode(t); return fn(t); },
   };
   const jobs = [];
+  const pend = [];
   const L = { rr_tx: {}, read_job: async () => ({ watermark_id: "100", last_run_status: "ok", last_run_started_at: "2026-12-28T00:00:00Z" }),
     write_job: async (c, j) => jobs.push(j.watermark_id) };
   const r = await M.apply_source(t, L, "rmmu_magnet", { run_id: "r", batch: 2 });
@@ -87,6 +95,9 @@ test("apply_source: the replay below the watermark, then id batches, each with i
     ["replay 2026-12-27T00:00:00.000Z <= 100", "after 100", "after 102", "after 104"]);
   assert.deepStrictEqual(jobs, [102, 104, 105, 105]);
   assert.deepStrictEqual([r.watermark, r.read, r.facts, r.replayed, r.inserted], [105, 5, 5, 1, 6]);
+  // derive's pending days, written in each inserting transaction (§10.2)
+  assert.deepStrictEqual(pend[pend.length - 1], { S1: ["2026-02-02"] });
+  assert.strictEqual(pend.length, 4);
 });
 
 test("verify_magnet compare: every key of both sides", () => {

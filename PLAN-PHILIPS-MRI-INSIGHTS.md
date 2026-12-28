@@ -1,11 +1,12 @@
 # Philips MRI Insights — plan
 
-**Current state (2026-12-28):** MRI-0 DONE (Q1–Q25 AGREED). **MRI-1b DONE** (§7): file = DB on all 13 reporting
-systems; three parser faults fixed on DEV (`2732570`, `764cc4d`) plus the Q10 NUL fix (`45c50e7`). **MRI-1 built**:
-migration `013` (`hhm_rpp_ge` `67b2986`), rehearsed (§8.5), yours to apply. **MRI-2 logcurrent extract built**
-(`dea3ef0`, `b4a00b6`): read-only dry runs on prod equal the independent SQL (a full day: 766/766 cells, E/W/F identity
-528/528). Next: the magnet extract (§9.3), the throttled backfill, then MRI-3 derive. Review handoff:
-`REVIEW-MRI-1-2-HANDOFF.md`.
+**Current state (2026-12-28, later):** MRI-0 DONE (Q1–Q25 AGREED). **MRI-1b DONE** (§7; §7.1 redone as per-key
+multisets after Codex round 1: logcurrent 127/127 hours equal). **MRI-1 built**: migration `013` (`hhm_rpp_ge`,
+last change `ddf4360`), rehearsed (§8.5), yours to apply. **MRI-2 built**: logcurrent extract, Codex round-1 fixes
+(`0a47687`, §9.6), the magnet extract (`f374317`, §9.3) and the throttled backfill with the watermark hand-over
+(`420b8b2`, §9.4); prod dry runs equal the independent SQL. **MRI-3 built** (§10): daily, families, the pending
+days, read-only coverage / capabilities / inventory; local PG check clean. Next: Codex round 2
+(`REVIEW-MRI-1-2-3-ROUND2-HANDOFF.md`), then MRI-4 findings.
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -644,3 +645,66 @@ site, serial or address. Rule fixtures are synthetic.
 
 Synthetic edge rows on a local PG14 (`review1/pg/`): 21 cells and 7 severity cells, 0 differences; Codex's probes
 behave as specified.
+
+---
+
+## 10. MRI-3 derive (`insight/philips_mri/derive.js`), built 2026-12-28
+
+As Philips CV CV-3, with the MRI sources. Decisions taken under the standing permission (each mirrors CV unless
+stated); Codex round 2 reviews them.
+
+### 10.1 Daily (`insight.philips_mri_daily`)
+
+One row per system × device day × metric × dim, from three sources whose metric keys are disjoint (013's CHECKs):
+
+| Source | Metrics | n | values | first / last |
+|---|---|---|---|---|
+| `philips_mri_facts` | severity, scan, gradient, spectrometer, hw, coil, physio, connectivity | facts | `value_*` over `value_num` (only the gradient series have one); **`value_p95` for the gauges only** (Q17); `value_last` = latest by host_local, then source capture, then source id | device times |
+| `philips_mri_tallies` | `pmr.trace`, `pmr.image` | sum over the day's capture groups | none | none (a tally has only its day) |
+| `philips_mri_magnet_facts` | `pmr.magnet_event`, `pmr.magnet_selftest` | content-deduped facts | self-tests: 1 = Error, so `value_sum` = the day's errors; no p95; `value_last` by host_local, then event_hash | device times |
+
+RMMU magnet history reaches back to the files' start (2013 / 2020), so daily rows for magnet metrics do too.
+
+### 10.2 Pending days (`insight/philips_mri/pending.js`)
+
+`job_state` row `philips_mri_derive`, `last_run_stats.pending` = `{ system: [days] | "full" }` (more than 31 days:
+full), as CV Q40. Written in the **same transaction** as the rows it covers:
+
+- the logcurrent group write (`load.js` `put_group`, used by the extract, the reconcile and the backfill): the days
+  of the tallies it writes, of the tallies a re-read replaces (`DELETE … RETURNING`), and of the facts it inserts
+  (existing facts are unchanged, so not pending);
+- the magnet write (`magnet.js` `put_facts`): the days of the facts it inserts.
+
+Derive clears a system's entry in that system's transaction and marks the families as owed. After the backfill
+every system is "full", the same result by another path.
+
+### 10.3 Families and the read-only queries
+
+- **`philips_mri_families`**, rebuilt in full when owed, from the daily rows of `pmr.error` / `warning` / `fatal`: one
+  row per dim (`<subsystem>|<family>` or `<subsystem>|other`), n, systems, first / last seen. Label = the reviewed
+  wording (`labels_reviewed.js`, empty in v1) or the bare family, never text from a row (Q5).
+- **`derived_sql.js`** (read-only, MRI-6 makes them api views): **coverage** per system-day from the capture groups'
+  spans (logcurrent is one byte stream read in contiguous deltas, §7.1, so the time between spans is the device
+  not logging, not lost data: a day is `logged` or `no_data`, with captures, first / last dated row and lines);
+  **capabilities** per system × metric from daily; **inventory** per system: capture groups and first / last
+  capture, logged days, RMMU events and self-tests with their first / last device time. No serials or models (the
+  MRI sources the extract reads carry none).
+
+### 10.4 Runs and checks
+
+- `cli.js derive` = the rehearsal (one transaction, rolled back: full rebuild twice, the pending-days path over each
+  system's last 7 days, `derive-verify` on the uncommitted rows); `derive --apply [--full]`; `derive-verify`
+  (read-only). Under the extract's advisory lock. A successful apply records the extract watermark it read.
+- `verify_derive.js`: (A) daily = independent SQL (window functions and a separate percentile per source, no
+  `array_agg`), every column, multisets; (B) families = SQL straight over the severity facts, not the daily rows;
+  (C) the leak check: every daily dim in its closed vocabulary (family allow-list or `<subsystem>|other`, trace
+  `I|S × subsystem`, the fixed DIMS, RMMU names, STT keys or `other`), every label reviewed or the bare family;
+  (D) capabilities = JS over the daily rows.
+- Tests: `test/derive.test.js` (10), `test/load.test.js` (+1: `put_group` pending days), `test/magnet.test.js`
+  (pending days in the apply test); 17 of 17 mutations caught.
+- Local PG14 (`~/philips_mri_evidence/mri2/review1/pg/derive_apply.js`, 013's real DDL, a non-superuser writer so
+  the real preflight runs): pending recorded by the backfill and the magnet apply (RMMU / STT days included);
+  rehearsal rolled back (83 daily rows, 5 families; second pass identical; pending-days path identical; verify
+  clean; 0 rows left); apply of the pending days, verify clean (daily 83/0, families 5/0, leak 0, capabilities
+  30/0); a late chunk re-read by reconcile left exactly that one day pending; apply, verify clean (87/0); `--full`
+  gave the same fingerprint.
