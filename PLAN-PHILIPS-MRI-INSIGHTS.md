@@ -296,18 +296,27 @@ reported in the last 7 days. DB through `q.js` (read-only session); files read f
 Evidence: `~/philips_mri_evidence/mri1b/integrity/` (README is the index; outputs hold counts, keys and device hours
 only: no message text, header values or IPs).
 
-### 7.1 File = DB
+### 7.1 File = DB (multisets per key; `~/philips_mri_evidence/mri1b/integrity2/`, round 2 after Codex P2.11)
 
-| Source | Systems (7 d) | Result |
-|---|---|---|
-| `log.philips_mri_logcurrent` | 13 | **116/116 device hours equal** (file rows = DB rows); the excluded last hour, cut at the DB's last timestamp, equal on 13/13; undated rows equal. Rotation boundary 12-01..12-28: 324 of 342 system-days start by 00:01; each of the 18 late starts follows a day the system had stopped logging (off, not a lost file start). |
-| `mag.philips_mri_monitoring_data` (monitor) | 13 | 137 system × file pairs, **62,526 stored readings = 62,526 file records**: 0 gaps, 0 repeats. |
-| `rmmu_short` / `rmmu_long` / `rmmu_magnet` | 7 / 5 / 6 | Every in-scope file record is in the DB and every DB row is in a file, **except one system's long and magnet (§7.3)**. |
-| `log.stt_magnet`, `mag.stt_magnet` | 8 | 0 file records missing. 1 DB-only row: a 2013 record with a truncated message (27 of 42 chars) from a partial read on 11-10. |
-| `rmmu_history` | 3 | Not provable (§7.2). Not in v1. |
+Records are compared as sha256 of their parsed content fields, computed on both sides (in SQL for the DB, so no
+message text leaves it), as multisets with per-hash multiplicity, in both directions. Each scope is bounded by the
+files, not by the DB.
 
-Coverage: 53 MRI systems in inventory; 13 report logcurrent and monitor in 7 days (12 in 24 h). One more system has
-been silent on every source since 12-10 14:49; it joins the silent-systems report (`REPORT-PHILIPS-MRI-SILENT-SYSTEMS.md`).
+| Source | Systems | Boundary | Result |
+|---|---|---|---|
+| `log.philips_mri_logcurrent` | 13 | each file's first S bytes, hashed before the next capture and re-checked after it; a capture after the snapshot is confirmed | **127/127 complete device hours equal as multisets** (3,575,093 records; 0 substitutions); partial first/last hours and 118 undated rows: 0 missing. An empty field is stored as NULL (map-data-to-schema). |
+| monitor (`mag.philips_mri_json`) | 13 (137 configured files) | each file's own range (first line to newest record, up to a year), from a snapshot; a run after it confirmed | **95/137 equal**; the last 7 days equal everywhere. Pre-existing differences, all on or before 11-04: one system's 103,841 readings (06-15 … 11-04) lost when its frozen MMB copy resumed (the §7.4 pointer mechanism); 19 readings on 2026-04-07 (18 files, 7 systems); one system with 773 repeats and 9 misses on 07-09 … 07-11, plus a helium history that differs from the file (22 / 107, 03-12 … 07-08); one system with 3 misses and 4 repeats on 06-08 … 06-10. 1 configured file absent on disk; 68 files on disk never configured. |
+| `rmmu_short` / `rmmu_long` / `rmmu_magnet` | 7 / 6 / 7 | files named 07-02 … the day before the last capture; boundary files as an interval | DB copies per key = occurrences in in-scope files (short 116,685 exact and 6,510 within; long/magnet: every key within the boundary interval), **except one system's long and magnet (§7.3): 538 / 671 keys, 64,970 / 64,605 copies missing**. 0 extra copies; 0 DB keys absent from the files on disk. |
+| `log.stt_magnet` | 9 | all device dates; whole-file re-reads modelled from capture metadata | **45,518 keys dated from 2026-07-01: all equal** on the 8 systems with data (one file ends in 2022). Before July: 37 keys at the edges of one system's truncated 11-10 re-read, plus its 1 truncated row. |
+| `rmmu_history` | 3 | — | Not provable (§7.2). Not in v1. |
+
+Coverage: 53 MRI systems in inventory; 13 report logcurrent and monitor in 7 days. Only the current
+`logcurrent.log` is kept on disk, so a late day start on an earlier day shows only that the DB has no earlier rows,
+not that the device was off. One system's `logcurrent.log` has not changed since 12-22 22:12 (last capture 12-23);
+one more has been silent on every source since 12-10. Both go to `REPORT-PHILIPS-MRI-SILENT-SYSTEMS.md`. The
+monitor and RMMU gaps are pre-existing collection / parser issues (the pointer fixes of round 1 address the
+mechanism going forward); none is in a source the v1 extract reads except RMMU magnet, which the content dedupe and
+the late-commit replay (§9.3) take as it is.
 
 ### 7.2 Copies and the dedupe keys (the extract's content hash)
 

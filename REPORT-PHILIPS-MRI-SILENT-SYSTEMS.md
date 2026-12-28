@@ -297,3 +297,18 @@ Group E: MMB-fed and working. Its problems are a scanner-side clock setting and 
 - No MMB or scanner was contacted. So the cause inside groups B, C and D (tunnel or host? cron or credentials?) stays a hypothesis for the engineer to confirm.
 - No record exists of who switched the group A systems off, or why.
 - There are no run logs before 2026-07-01, so A2's switch-off reasons can't be read.
+
+## 8. Addendum 2026-12-28: found by the file = DB multisets (plan §7.1)
+
+These come from the round-2 integrity comparison (`~/philips_mri_evidence/mri1b/integrity2/`). Each is
+pre-existing and is a collection or parser issue, not an insights issue.
+
+| System | What | Owner |
+|---|---|---|
+| SME15802 | `logcurrent.log` content unchanged since 12-22 22:12; the collector only refreshes its mtime. Last logcurrent capture 12-23 | Collection engineer: is the MMB copy frozen again? |
+| SME15802 | Monitor: 103,841 readings (06-15 … 11-04) are in its files but were never stored. Its MMB copy was frozen most of the year; when it resumed, the monitor pointer skipped the backlog (the pointer mechanism fixed going forward in round 1) | Data team: a one-off re-read, if the history is wanted |
+| SME01403 | RMMU long / magnet: 538 / 671 keys missing (the stuck parser, fixed in round 1; recheck its catch-up after the deploy) | Data team |
+| 7 systems | 2026-04-07 evening: 19 monitor readings missing, one per file in 18 files | Informational |
+| SME01138, SME15811 | Monitor repeats and misses in July / June windows (773 / 9; 4 / 3) | Informational |
+| (68 files) | Monitoring files on disk with no config row, so never read | Collection engineer: configure or ignore |
+| SME15805 | `lt_boiloff` configured but missing on disk | Collection engineer |
