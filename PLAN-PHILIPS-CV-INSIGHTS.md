@@ -5,7 +5,7 @@ recommendation in every §3 question (Q1–Q11) as written. Evidence was read-on
 no code, no commit, and no write to prod, Redis, `/home/prod` or the collector folders. Evidence:
 `~/philips_cv_evidence/` (README is the index).
 
-**Next (2026-12-28):** **CV-5 CLOSED** (§10.14) and **CV-4 CLOSED** (§12.9): on prod, five clean days, `verify-findings` PASS 99 = 99. Both stay on. Next: **CV-6b** (Q86), the viewer's findings panel and open-findings column, in `hhm_rpp_ge`. After it, Philips CV insights are complete.
+**Next (2026-12-28):** **CV-5 CLOSED** (§10.14) and **CV-4 CLOSED** (§12.9): on prod, five clean days, `verify-findings` PASS 99 = 99. **CV-6b built** (§12.10, `reports` `50be72f` on DEV): findings on the viewer, verify 0 differences, 28 / 28 probes. Next: its review (`REVIEW-CV6B-HANDOFF.md`), then your look at the page. After that, Philips CV insights are complete.
 
 **In one paragraph:** the parser stores what it reads faithfully. On every sampled file, row counts
 and every field match an independent reader, with two small exceptions (I1, I2). The real losses
@@ -2538,3 +2538,50 @@ Three things needed an explanation:
 The findings were 99 / 27 open at both ends of the window.
 
 CV-4 is done. The step stays on. Rollback stays as in PROD-STEPS-CV4. Next: CV-6b (Q86), the viewer's findings panel.
+
+### 12.10 CV-6b built (2026-12-28; Q86): findings on the viewer
+
+`reports` `50be72f` (DEV). The view it reads, `api.philips_cv_findings_v`, has been on prod since 012, so this step has
+no migration.
+
+**What changed** (`sme_reports/philips_cv/`):
+- **Data.** It reads `api.philips_cv_findings_v` and `public.systems.site_id`. The site id is used for the mark and
+  never shown. The finding days are read zone-free; `window_end` is exclusive.
+- **Fleet.** A new open-findings column (badges per severity) and an open-findings tile. Reporting systems are
+  ordered most attention first, as in GE CV: the highest open severity (info is never attention), then the open
+  findings that are not info, then errors per covered day, then the system id.
+- **System view.**
+  - An open-findings tile; it replaces the tubes tile, which the inventory panel repeats.
+  - A findings section with the cards, open first (CT's order), headed "evaluated from <first data day> through
+    <last data day>". Each card has its `data_through`.
+  - The cards show **device days** (Q85): "Resolved <day>", and the window as "<day> – <day> (device days)". This
+    comes from an opt-in `device_days` option on the shared `insights/page.js` card. The GE CT and GE CV pages are
+    byte-identical with and without the change (sha256 of both pages built from their fixtures).
+  - **The "same day at this site" mark** (Q72, §12.2): another system at the same site with the same key opened
+    on the same device day. It links to that system when it's on the page. On prod it matches mains power only
+    (8 pairs, 14 marked cards): other keys at one site overlap only over long windows, and the mark leaves those
+    out.
+  - The findings as bands on the day axis, in the errors panel (GE CV's chart), with a "Findings in the period" stat.
+- **Privacy.** The guard now also checks finding evidence: identifier keys; strings that are device days, numeric
+  codes, lowercase words or `os:<source>`, with the address / path / host / system-id scan on top.
+- **Verify.** Independent of the view: it reads `insight.findings` and `insight.finding_catalog`, derives the
+  window days in JS from the instants, and gets the site mark from a self-join. It checks the open column and the
+  order, every card field and the card order, the bands, the mark, and that every evidence code is listed with
+  its label. 8 new probes.
+- **Removed.** The dev-only `PHILIPS_CV_INLINE_VIEWS` switch (§11.9).
+- **Fixture.** Rebuilt from prod, masked: 5 systems, 20 findings. A new role is a same-site pair; site ids are
+  numbered by id order.
+
+**Evidence:**
+
+| Check | Result |
+|---|---|
+| unit tests | Philips 11 / 11 (4 new: counts and order, the mark, device-day cards, evidence guard); GE CV 13 + 4, GE CT 14 |
+| `dev/check_philips_cv.js` | PASS, headless Chromium, 5 systems × 4 periods × 2 scales; new assertions: one card per stored finding, no UTC instant in a card, the site pair linked, bands drawn with a tooltip, finding text with markup stays text. Three mutations were each caught by the assertion meant for them. `check_ct.js` and `check_cv.js` PASS |
+| `verify.js` on prod (read-only) | 0 differences in 7,377 comparisons (2,339 finding fields, 38 band sets) |
+| `verify.js --probe` | 28 / 28 planted errors caught |
+| real build | 2.34 MB (load 6.1 s, build 2.4 s); 100 cards, 14 site marks; no hash, e-mail or UTC time in a card; the three address-shaped strings are software versions |
+
+**Next:** one review (`REVIEW-CV6B-HANDOFF.md`). Then you look at the page
+(`sme_reports/out/Avante-Philips-CV-Insights-Internal-2026-12-28.html`), and after that Philips CV insights are
+complete.
