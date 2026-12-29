@@ -15,7 +15,7 @@ function stub(rel, exports) {
 }
 stub("redis/philips_monitoring.js", {
   getRedisLine: async (sme, file, run_log, with_mark) => (with_mark ? { line: redis_value, mark: null } : redis_value),
-  updateRedisLine: async (sme, file, line) => calls.redis_set.push({ sme, file, line }),
+  cas_monitor_line: async (sme, file, expect, line) => { calls.redis_set.push({ sme, file, line }); return "ok"; },
 });
 stub("utils/logger/log.js", [async (type, run_log, fn, tag, note) => calls.logs.push(JSON.parse(JSON.stringify(note)))]);
 
@@ -87,11 +87,11 @@ test("get_redis_line: unchanged for a clean value, null for missing", async () =
   assert.strictEqual(await m.get_redis_line({ file_name: "f.dat" }), null); // all-NUL = empty
 });
 
-test("update_redis_monitor_line: strips before caching; null still skipped by the writer", async () => {
+test("update_redis_monitor_line: strips before caching; no valid bytes writes nothing", async () => {
   reset();
   const m = new Monitor("job", { id: "SME00000" }, "run");
-  await m.update_redis_monitor_line("f.dat", LINE + NUL);
-  await m.update_redis_monitor_line("f.dat", null);
-  assert.deepStrictEqual(calls.redis_set.map((c) => c.line), [LINE, null]);
+  assert.strictEqual(await m.update_redis_monitor_line("f.dat", LINE + NUL, 40, 0, { line: "", mark: "" }), "ok");
+  assert.strictEqual(await m.update_redis_monitor_line("f.dat", null), "failed");
+  assert.deepStrictEqual(calls.redis_set.map((c) => c.line), [LINE]);
   assert.ok(!calls.logs.some(has_nul));
 });

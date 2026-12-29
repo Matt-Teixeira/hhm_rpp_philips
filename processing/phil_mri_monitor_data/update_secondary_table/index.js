@@ -1,6 +1,7 @@
 const maxValue = require("./maxValue");
 const booleanValue = require("./booleanValue");
 const minValue = require("./minValue");
+const safe_error = require("../../../util/safe_error");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -66,7 +67,7 @@ async function philMonitorTableUpdate(
     await addLogEvent(I, run_log, "update_secondary: philMonitorTableUpdate", det, note, null);
     return successful_agg;
   } catch (error) {
-    await addLogEvent(E, run_log, "update_secondary: philMonitorTableUpdate", cat, note, error);
+    await addLogEvent(E, run_log, "update_secondary: philMonitorTableUpdate", cat, note, safe_error(error, "update_secondary: philMonitorTableUpdate"));
     return false;
   }
 }

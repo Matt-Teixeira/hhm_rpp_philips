@@ -16,6 +16,8 @@ require.cache[id] = { id, filename: id, loaded: true, exports: async () => {
   const fail = (cmd, args) => { const e = new Error(`ERR ${cmd} ${args.join(" ")}`); e.command = { name: cmd, args }; throw e; };
   return {
     get: async (k) => fail("GET", [k]),
+    mGet: async (ks) => fail("MGET", ks),
+    eval: async (script, o) => fail("EVAL", [...o.keys, ...o.arguments]),
     set: async (k, v) => fail("SET", [k, v]),
     del: async (k) => fail("DEL", [k]),
     multi: () => { const q = []; const c = { set: (k, v) => { q.push(["SET", k, v]); return c; }, del: (k) => { q.push(["DEL", k]); return c; },
@@ -33,16 +35,16 @@ const LINE = `2026-12-09\t21:21:00\t0\t${MARK}`;
 void addLogEvent;
 
 for (const m of ["reject", "quit", "connect"]) {
-  test(`${m}: updateRedisLine logs the length only, returns false, no second throw`, async () => {
+  test(`${m}: cas_monitor_line logs the length only, returns "failed", no second throw`, async () => {
     mode = m; quits.length = 0;
     const r = run();
-    assert.strictEqual(await H.updateRedisLine("SME00000", "f.dat", LINE, r), false);
+    assert.strictEqual(await H.cas_monitor_line("SME00000", "f.dat", { line: LINE, mark: "" }, LINE, { pos: 9, start: 3, h: "ab" }, r), "failed");
     const s = JSON.stringify(r.log_events);
     assert.ok(!s.includes(MARK), "the cached line, the message or the arguments reached the log");
     assert.ok(!s.includes("192.0.2.10"));
     assert.strictEqual(r.log_events.length, 1);
     assert.strictEqual(r.log_events[0].note.line_length, LINE.length);
-    assert.match(r.log_events[0].err_msg, /^Error( E[A-Z]+)? in updateRedisLine\n {4}at /);
+    assert.match(r.log_events[0].err_msg, /^Error( E[A-Z]+)? in cas_monitor_line\n {4}at /);
     assert.strictEqual(quits.length, m === "connect" ? 0 : 1);
   });
 
@@ -50,12 +52,13 @@ for (const m of ["reject", "quit", "connect"]) {
     mode = m;
     const r = run();
     assert.strictEqual(await H.getRedisLine("SME00000", `f${MARK}.dat`.replace(MARK, ""), r), undefined);
+    assert.strictEqual(await H.getRedisLine("SME00000", "f.dat", r, true), undefined);
     // the RMMU file name is the cached value (Codex MRI round 4 P3.1)
     assert.strictEqual(await H.update_redis_last_file("SME00000", `rmmu_${MARK}.log`, "rmmu_magnet", r), false);
     assert.strictEqual(await H.get_last_cached_file("SME00000", "rmmu_magnet", r), undefined);
     const s = JSON.stringify(r.log_events);
     assert.ok(!s.includes(MARK) && !s.includes("192.0.2.10") && !s.includes("ERR "));
-    assert.strictEqual(r.log_events.length, 3);
+    assert.strictEqual(r.log_events.length, 4);
   });
 }
 
@@ -68,72 +71,67 @@ function with_client(client, fn) {
   return Promise.resolve(fn(H2)).finally(() => { require.cache[id].exports = keep; });
 }
 
-// a MULTI stub: queued commands applied to `store` on exec, or none when exec rejects
-function multi_client(store, { fail_exec = false } = {}) {
-  return {
-    multi: () => {
-      const q = [];
-      const c = { set: (k, v) => { q.push(["set", k, v]); return c; }, del: (k) => { q.push(["del", k]); return c; },
-        exec: async () => { if (fail_exec) throw new Error(`EXECABORT ${q.flat().join(" ")} ${MARK}`); for (const [op, k, v] of q) if (op === "set") store[k] = v; else delete store[k]; return q.map(() => "OK"); } };
-      return c;
-    },
-    quit: async () => {},
-  };
-}
+const fake_redis = require("./fake_redis");
+const PAIR = (line, mark) => new Map([["SME00000.f.dat", line], ...(mark ? [["SME00000.f.dat.pos", mark]] : [])]);
 
-test("round 5 P2-3: the line and its mark are written in one MULTI; no mark deletes the old one in the same MULTI", async () => {
-  const store = { "SME00000.f.dat.pos": '{"pos":1,"start":0,"h":"old"}' };
-  await with_client(multi_client(store), async (H2) => {
+test("round 6 P2-3 / P2-5: the checkpoint is one conditional write of both keys (one EVAL whose write is one MSET)", async () => {
+  const c = fake_redis(PAIR("old line", '{"pos":1,"start":0,"h":"old"}'));
+  await with_client(c, async (H2) => {
     const r = run();
-    assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r, { pos: 120, start: 80, h: "abcd" }), true);
-    assert.deepStrictEqual(store, { "SME00000.f.dat": LINE, "SME00000.f.dat.pos": '{"pos":120,"start":80,"h":"abcd"}' });
-    assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r), true);
-    assert.deepStrictEqual(store, { "SME00000.f.dat": LINE });
+    const expect = { line: "old line", mark: '{"pos":1,"start":0,"h":"old"}' };
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", expect, LINE, { pos: 120, start: 80, h: "abcd" }, r), "ok");
+    assert.deepStrictEqual(Object.fromEntries(c.store), { "SME00000.f.dat": LINE, "SME00000.f.dat.pos": '{"pos":120,"start":80,"h":"abcd"}' });
     assert.deepStrictEqual(r.log_events, []);
+    assert.match(H2.CAS, /redis\.call\('MSET', KEYS\[1\], ARGV\[3\], KEYS\[2\], ARGV\[4\]\)/);
+    assert.strictEqual((H2.CAS.match(/redis\.call\('(SET|DEL|MSET)'/g) || []).length, 1, "one write command");
   });
 });
 
-test("round 5 P2-3: a failed MULTI changes neither key (the previous pair stays usable), returns false, logs no value", async () => {
-  const before = { "SME00000.f.dat": "old line", "SME00000.f.dat.pos": '{"pos":1,"start":0,"h":"old"}' };
-  const store = { ...before };
-  await with_client(multi_client(store, { fail_exec: true }), async (H2) => {
+test("round 6 P2-3: a cache that changed since it was read (an overtaking writer) is not written: \"changed\", logged W, no value", async () => {
+  const before = { "SME00000.f.dat": "newer line", "SME00000.f.dat.pos": '{"pos":9,"start":3,"h":"newer"}' };
+  const c = fake_redis(new Map(Object.entries(before)));
+  await with_client(c, async (H2) => {
     const r = run();
-    assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r, { pos: 120, start: 80, h: "abcd" }), false);
-    assert.deepStrictEqual(store, before);
-    assert.strictEqual(r.log_events.length, 1);
+    for (const expect of [{ line: "old line", mark: "" }, { line: "newer line", mark: "" }, { line: "newer line", mark: '{"pos":1}' }]) {
+      assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", expect, `${LINE}`, { pos: 120, start: 80, h: "abcd" }, r), "changed");
+    }
+    assert.deepStrictEqual(Object.fromEntries(c.store), before);
+    assert.strictEqual(r.log_events.length, 3);
     assert.ok(!JSON.stringify(r.log_events).includes(MARK));
   });
 });
 
-test("round 5 P2-2: set_monitor_mark writes the mark alone; a failure is false and logs no value", async () => {
-  const sets = [];
-  await with_client({ set: async (k, v) => { sets.push([k, v]); }, quit: async () => {} }, async (H2) => {
-    assert.strictEqual(await H2.set_monitor_mark("SME00000", "f.dat", { pos: 9, start: 3, h: "ab" }, run()), true);
-    assert.deepStrictEqual(sets, [["SME00000.f.dat.pos", '{"pos":9,"start":3,"h":"ab"}']]);
-  });
-  await with_client({ set: async (k, v) => { throw new Error(`ERR ${k} ${v} ${MARK}`); }, quit: async () => {} }, async (H2) => {
+test("round 6 P2-5: a rejected write changes neither key and is \"failed\"; no line or no mark writes nothing", async () => {
+  const before = { "SME00000.f.dat": "old line" };
+  const c = fake_redis(new Map(Object.entries(before)));
+  c.hooks.fail_eval = 1;
+  await with_client(c, async (H2) => {
     const r = run();
-    assert.strictEqual(await H2.set_monitor_mark("SME00000", "f.dat", { pos: 9, start: 3, h: "ab" }, r), false);
-    assert.ok(r.log_events.length === 1 && !JSON.stringify(r.log_events).includes(MARK));
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: "" }, LINE, { pos: 120, start: 80, h: "abcd" }, r), "failed");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: "" }, "", { pos: 1, start: 0, h: "x" }, r), "failed");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: "" }, LINE, null, r), "failed");
+    assert.deepStrictEqual(Object.fromEntries(c.store), before);
+    assert.strictEqual(c.evals, 1);
+    assert.ok(!JSON.stringify(r.log_events).includes(MARK));
   });
 });
 
-test("getRedisLine with_mark: { line, mark }; an unparsable or ill-typed mark is null; no line: no mark read", async () => {
-  const store = {};
-  const gets = [];
-  const client = { get: async (k) => { gets.push(k); return k in store ? store[k] : null; }, quit: async () => {} };
+test("getRedisLine with_mark: one MGET; { line, mark, has_mark, expect }; an unparsable mark is null but present", async () => {
+  const c = fake_redis();
+  const calls = [];
+  const client = { ...c, get: async (k) => { calls.push(["get", k]); return c.get(k); }, mGet: async (ks) => { calls.push(["mGet", ...ks]); return c.mGet(ks); } };
   await with_client(client, async (H2) => {
     const r = run();
-    store["SME00000.f.dat"] = LINE;
-    store["SME00000.f.dat.pos"] = '{"pos":120,"start":80,"h":"abcd"}';
-    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: { pos: 120, start: 80, h: "abcd" } });
+    c.store.set("SME00000.f.dat", LINE);
+    c.store.set("SME00000.f.dat.pos", '{"pos":120,"start":80,"h":"abcd"}');
+    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true),
+      { line: LINE, mark: { pos: 120, start: 80, h: "abcd" }, has_mark: true, expect: { line: LINE, mark: '{"pos":120,"start":80,"h":"abcd"}' } });
+    assert.deepStrictEqual(calls, [["mGet", "SME00000.f.dat", "SME00000.f.dat.pos"]]);
     for (const bad of ["{", '{"pos":"120","start":80,"h":"abcd"}', '{"pos":1.5,"start":0,"h":"x"}', '{"pos":3,"start":0}', '{"pos":120,"h":"abcd"}', "null", "7"]) {
-      store["SME00000.f.dat.pos"] = bad;
-      assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: null }, bad);
+      c.store.set("SME00000.f.dat.pos", bad);
+      assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: null, has_mark: true, expect: { line: LINE, mark: bad } }, bad);
     }
     assert.strictEqual(await H2.getRedisLine("SME00000", "f.dat", r), LINE, "without with_mark: the line, as before");
-    gets.length = 0;
-    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "g.dat", r, true), { line: null, mark: null });
-    assert.deepStrictEqual(gets, ["SME00000.g.dat"]);
+    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "g.dat", r, true), { line: null, mark: null, has_mark: false, expect: { line: "", mark: "" } });
   });
 });

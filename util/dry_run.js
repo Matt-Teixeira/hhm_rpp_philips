@@ -84,19 +84,26 @@ function describeWrite(sql) {
   return { key: `${verb} ${table}`, rows };
 }
 
+// <string 12>, <number>, <array 3>, <object 4 keys>, <Buffer 10 bytes>, null ...: never a value
+function shape(v, depth = 0) {
+  if (v === null || v === undefined) return String(v);
+  if (Buffer.isBuffer(v)) return `<Buffer ${v.length} bytes>`;
+  if (Array.isArray(v)) return depth === 0 ? `[${v.map((x) => shape(x, 1)).join(", ")}]` : `<array ${v.length}>`;
+  if (v instanceof Date) return "<Date>";
+  if (typeof v === "string") return `<string ${v.length}>`;
+  if (typeof v === "object") return `<object ${Object.keys(v).length} keys>`;
+  return `<${typeof v}>`;
+}
+
 function recordPg(method, q, values) {
   const sql = queryText(q);
   const { key, rows } = describeWrite(sql);
   const s = (stats.pg[key] = stats.pg[key] || { statements: 0, rows: 0 });
   s.statements += 1;
   s.rows += rows || 0;
-  let valueNote = "";
-  if (values !== undefined) {
-    valueNote = JSON.stringify(values, (k, v) =>
-      v && v.type === "Buffer" ? `<Buffer ${v.data.length} bytes>` : v
-    );
-    if (valueNote.length > 2000) valueNote = valueNote.slice(0, 2000) + "...";
-  }
+  // The parameters' SHAPE only (Codex MRI round 6 P1-1): a parameter can be device output (a monitor reading, a log
+  // message) and the trace is a file on disk. Kinds and sizes are enough to compare a dry run with a real one.
+  const valueNote = values === undefined ? "" : shape(values);
   out(`-- [pg.${method}] ${key}${rows ? ` (~${rows} rows)` : ""}`);
   out(sql.trim() + ";");
   if (valueNote) out(`-- values: ${valueNote}`);
@@ -149,14 +156,14 @@ function recordRedis(cmd, args) {
   return key;
 }
 
-// MULTI in dry run: the queued writes are recorded, EXEC sends nothing
-function dryMulti() {
-  const chain = {
-    set: (...a) => { recordRedis("set", a); return chain; },
-    del: (...a) => { recordRedis("del", a); return chain; },
-    exec: async () => [],
-  };
-  return chain;
+// EVAL in dry run (the monitor checkpoint, redis/philips_monitoring.js): the keys and each argument's length are
+// recorded, the script is not run; 1 is "written"
+function recordEval(script, opts) {
+  const keys = (opts && Array.isArray(opts.keys) ? opts.keys : []).map(String);
+  const args = opts && Array.isArray(opts.arguments) ? opts.arguments : [];
+  stats.redis.EVAL = (stats.redis.EVAL || 0) + 1;
+  out(`-- [redis] EVAL <script ${String(script).length} chars> keys ${keys.join(" ")} args ${args.map((a) => `<${String(a).length} chars>`).join(" ")}`);
+  return 1;
 }
 
 // Wrap a connected node-redis client so writes become no-ops.
@@ -172,7 +179,7 @@ function guardRedis(client) {
           return cmd === "LPUSH" || cmd === "RPUSH" || cmd === "DEL" ? 0 : "OK";
         };
       }
-      if (prop === "multi") return () => dryMulti();
+      if (prop === "eval") return async (script, opts) => recordEval(script, opts);
       if (prop === "set" || prop === "del" || prop === "lPush" || prop === "rPush") {
         return async (...args) => {
           recordRedis(prop, args);
@@ -227,4 +234,4 @@ function install() {
   return true;
 }
 
-module.exports = { install, isDryRun, guardRedis, recordFileMove, isReadOnlySql };
+module.exports = { install, isDryRun, guardRedis, guardPg, recordFileMove, isReadOnlySql, shape };

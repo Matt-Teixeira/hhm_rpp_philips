@@ -11,23 +11,18 @@ function stub(rel, exports) {
   const id = require.resolve(path.join(root, rel));
   require.cache[id] = { id, filename: id, loaded: true, exports };
 }
+// the REAL redis/philips_monitoring.js over an in-memory client; `cached` lists the checkpoints that were written
+const fake_redis = require("./fake_redis");
+const R = fake_redis();
+const store = R.store;
 const cached = [];
-const store = new Map(); // the end-to-end test's Redis
-let fail_next_write = false;
-stub("redis/philips_monitoring.js", {
-  getRedisLine: async (sme, file, run_log, with_mark) => {
-    const line = store.has(`${sme}.${file}`) ? store.get(`${sme}.${file}`) : null;
-    return with_mark ? { line, mark: store.get(`${sme}.${file}.pos`) || null } : line;
-  },
-  updateRedisLine: async (sme, file, line, run_log, mark) => {
-    if (fail_next_write) { fail_next_write = false; return false; } // a failed MULTI: neither key changes
-    cached.push({ file, line, pos: mark ? mark.pos : null, ...(mark ? { start: mark.start } : {}) });
-    store.set(`${sme}.${file}`, line);
-    if (mark) store.set(`${sme}.${file}.pos`, mark); else store.delete(`${sme}.${file}.pos`);
-    return true;
-  },
-  set_monitor_mark: async (sme, file, mark) => { store.set(`${sme}.${file}.pos`, mark); return true; },
-});
+const real_eval = R.eval;
+R.eval = async (script, o) => {
+  const r = await real_eval(script, o);
+  if (r === 1) { const m = JSON.parse(o.arguments[3]); cached.push({ file: o.keys[0].split(".").slice(1).join("."), line: o.arguments[2], pos: m.pos, start: m.start }); }
+  return r;
+};
+stub("redis/index.js", async () => R);
 stub("redis/redisHelpers.js", { push_file_dt_queue: async () => {} });
 stub("utils/logger/log.js", [async () => {}]);
 stub("util/index.js", { does_file_exist: async () => true, getLastModifiedTime: async () => new Date("2026-12-28T00:00:00Z") });
@@ -48,9 +43,10 @@ const FILE = { file_name: "monitor_Spikes_NoisePower.dat", parsers: ["monitor_Sp
 const reads = [];
 // a read as monitor_read.js returns it (pos: a stand-in position after the read's last line)
 const as_read = (text) => (typeof text === "string" ? { text, line: Monitor.last_anchor_line(text), pos: 4000 + text.length, start: 3990 + text.length } : text);
-const CACHE = { anchor: "2026-12-09\t21:00:00", line: L("21:00:00", 0), mark: { pos: 120 } };
+const CACHE = { anchor: "2026-12-09\t21:00:00", line: L("21:00:00", 0), mark: { pos: 120, start: 80 }, mark_state: "valid", expect: { line: "", mark: "" } };
 function system(delta, appended, ...rest) { // eslint-disable-line no-unused-vars
   const cache = rest.length ? rest[0] : CACHE; // undefined = a failed read
+  store.clear();
   const m = new Monitor("job", { id: "SME00000", debian_server_path: "/x", monitoring_config: [] }, "run");
   m.get_redis_line = async (file, with_line) => (with_line || cache === null || cache === undefined ? cache : cache.anchor);
   m.get_monitor_delta = async (p, c) => { reads.push({ kind: "delta", cached: c }); return as_read(delta); };
@@ -127,10 +123,10 @@ test("end to end: real reads and the real parser over appends that repeat the ca
   }
   const values = inserted.flatMap((j) => j.monitor_Spikes_NoisePower.map((r) => `${r.host_time}=${r.avg_noise_power_per_samp}`));
   assert.deepStrictEqual(values, all.map((l) => { const [, t, v] = l.split(T); return `${t}=${v}`; }));
-  assert.strictEqual(store.get(`SME00000.${FILE.file_name}.pos`).pos, fs.statSync(f).size);
+  assert.strictEqual(JSON.parse(store.get(`SME00000.${FILE.file_name}.pos`)).pos, fs.statSync(f).size);
 });
 
-// Codex MRI round 5 P2-2 / P2-3 through the job: an idle cutover from an old line-only cache, then same-time
+// Codex MRI round 5 P2-2 / P2-3 (round 6: the conditional checkpoint) through the job: an idle cutover from an old line-only cache, then same-time
 // appends; and a failed cache write (neither key changes), then the next captures. Nothing is skipped; the failed
 // write's capture is read again (a duplicate), never lost.
 test("end to end: idle cutover, then a failed cache write: every reading stored, the failed capture's re-read only", async () => {
@@ -150,7 +146,7 @@ test("end to end: idle cutover, then a failed cache write: every reading stored,
   fs.appendFileSync(f, [N("21:00:01", 2), N("21:00:02", 3)].join("\n") + "\n");
   await type_1(m, [FILE]);
   assert.deepStrictEqual(values(), ["21:00:01=2", "21:00:02=3"]);
-  fail_next_write = true;
+  R.hooks.fail_eval = 1; // the checkpoint write is rejected: neither key changes
   fs.appendFileSync(f, [N("21:00:02", 4), N("21:00:03", 5)].join("\n") + "\n");
   await type_1(m, [FILE]); // stored, but the cache write fails
   fs.appendFileSync(f, [N("21:00:03", 6), N("21:00:04", 7)].join("\n") + "\n");

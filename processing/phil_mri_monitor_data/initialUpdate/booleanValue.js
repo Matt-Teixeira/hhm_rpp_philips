@@ -4,6 +4,7 @@ const {
   insertData_agg
 } = require("../../../util/phil_mri_monitor_helpers"); //cryo_comp_comm_error
 const { dt_from_pattern } = require("../../../util/dates");
+const safe_error = require("../../../util/safe_error");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -122,7 +123,7 @@ async function booleanValue(
       sme: sme,
       column: column
     };
-    await addLogEvent(E, run_log, "initUpdate: booleanValue", cat, note, error);
+    await addLogEvent(E, run_log, "initUpdate: booleanValue", cat, note, safe_error(error, "initUpdate: booleanValue"));
     return false;
   }
 }

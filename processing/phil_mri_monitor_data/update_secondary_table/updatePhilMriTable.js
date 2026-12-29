@@ -1,4 +1,5 @@
 const philMonitorTableUpdate = require("./index");
+const safe_error = require("../../../util/safe_error");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -37,8 +38,8 @@ async function updatePhilMriTable(
 
     return successful_agg;
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "updatePhilMriTable", cat, note, error);
+    await addLogEvent(E, run_log, "updatePhilMriTable", cat, note, safe_error(error, "updatePhilMriTable"));
+    return false;
   }
 }
 

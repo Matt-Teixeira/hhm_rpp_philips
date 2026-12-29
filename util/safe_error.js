@@ -34,18 +34,29 @@ const ROOT = path.resolve(__dirname, "..") + path.sep;
 const FRAME = /^ {4}at (?:.*\()?((?:\/|node:)[^():\s]+):(\d{1,7}):(\d{1,7})\)?$/;
 const SELF = __filename;
 
-// -> the call-site frames (the caller of safe_error first); [] when capture or formatting fails.
+// -> the call-site frames (the caller of safe_error first); [] when capture or formatting fails, or the stack hook
+// cannot be set aside.
 // V8 formats a captured stack lazily, on the first read of .stack, through Error.prepareStackTrace if one is set
 // (Codex MRI round 5 P3-2: a throwing hook escaped the sanitizer, a custom one supplied its own text). So the hook is
 // set aside, the stack is captured AND read once inside the guard with the default formatter, and everything is
-// restored in finally.
+// restored in finally. Round 6 P3-1: the hook's property is inspected by descriptor (no getter runs); an accessor, or
+// a hook that is neither writable nor configurable, gives no frames; restoring is guarded too.
 function call_site() {
   const holder = {};
-  const limit = Error.stackTraceLimit;
-  const prepare = Error.prepareStackTrace;
-  let stack = "";
+  let limit, desc, swapped = false, stack = "";
   try {
-    Error.prepareStackTrace = undefined;
+    desc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+    if (desc && !("value" in desc)) return []; // an accessor: reading or setting it runs code
+    if (desc && desc.value !== undefined) {
+      if (desc.configurable) Object.defineProperty(Error, "prepareStackTrace", { value: undefined, writable: true, configurable: true, enumerable: desc.enumerable });
+      else if (desc.writable) Error.prepareStackTrace = undefined;
+      else return [];
+      swapped = true;
+      const now = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+      if (!now || !("value" in now) || now.value !== undefined) return [];
+    }
+    limit = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit");
+    if (limit && !("value" in limit)) return [];
     Error.stackTraceLimit = 12;
     Error.captureStackTrace(holder, safe_error); // omits safe_error and everything above it
     const s = holder.stack; // formatted here, by the default formatter
@@ -53,8 +64,15 @@ function call_site() {
   } catch (_) {
     return [];
   } finally {
-    Error.stackTraceLimit = limit;
-    Error.prepareStackTrace = prepare;
+    try {
+      if (limit && "value" in limit) Error.stackTraceLimit = limit.value;
+    } catch (_) { /* nothing to restore into */ }
+    try {
+      if (swapped) {
+        if (desc.configurable) Object.defineProperty(Error, "prepareStackTrace", desc);
+        else Error.prepareStackTrace = desc.value;
+      }
+    } catch (_) { /* nothing to restore into */ }
   }
   const out = [];
   for (const line of stack.split("\n")) {

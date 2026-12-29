@@ -1,4 +1,8 @@
+// Philips MRI monitor aggregates (the legacy display tables). Codex MRI round 6 P2-6: an error is logged through
+// safe_error only (a pg error carries the formatted query, with the device values) and thrown on, sanitised, so the
+// aggregation fails and neither the cache nor the JSON row's state moves; notes carry no values.
 const db = require("../utils/db/pg-pool");
+const safe_error = require("./safe_error");
 const [addLogEvent] = require("../utils/logger/log");
 const {
   type: { I, W, E },
@@ -17,8 +21,9 @@ async function getSystemDbData(job_id, run_log, sme) {
 
     return await db.any(queryStr, [sme]);
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "getSystemDbData", cat, note, error);
+    const safe = safe_error(error, "getSystemDbData");
+    await addLogEvent(E, run_log, "getSystemDbData", cat, note, safe);
+    throw safe;
   }
 }
 
@@ -35,8 +40,9 @@ async function getExistingDates(run_log, sme) {
     }
     return systemDatesToArray;
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "getExistingDates", cat, { sme }, error);
+    const safe = safe_error(error, "getExistingDates");
+    await addLogEvent(E, run_log, "getExistingDates", cat, { sme }, safe);
+    throw safe;
   }
 }
 
@@ -46,8 +52,9 @@ async function updateTable(run_log, col_name, arr) {
     const queryStr = `UPDATE mag.philips_mri_monitoring_data SET ${col_name} = $1 WHERE system_id = $2 AND date = $3`;
     await db.none(queryStr, arr);
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "updateTable", cat, { col_name, arr }, error);
+    const safe = safe_error(error, "updateTable");
+    await addLogEvent(E, run_log, "updateTable", cat, { col_name }, safe);
+    throw safe;
   }
 }
 
@@ -57,8 +64,9 @@ async function updateTable_agg(run_log, col_name, arr) {
     const queryStr = `UPDATE mag.philips_mri_monitoring_data_agg SET ${col_name} = $1 WHERE system_id = $2 AND date = $3`;
     await db.none(queryStr, arr);
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "updateTable", cat, { col_name, arr }, error);
+    const safe = safe_error(error, "updateTable");
+    await addLogEvent(E, run_log, "updateTable", cat, { col_name }, safe);
+    throw safe;
   }
 }
 
@@ -68,9 +76,10 @@ async function insertData_agg(run_log, col_name, arr) {
     const queryStr = `INSERT INTO mag.philips_mri_monitoring_data_agg(system_id, capture_datetime, host_datetime, date, ${col_name}) VALUES($1, $2, $3, $4, $5)`;
     await db.none(queryStr, arr);
   } catch (error) {
-    let note = { col_name, arr };
-    console.log(error);
-    await addLogEvent(E, run_log, "insertData", cat, note, error);
+    let note = { col_name };
+    const safe = safe_error(error, "insertData");
+    await addLogEvent(E, run_log, "insertData", cat, note, safe);
+    throw safe;
   }
 }
 
@@ -80,9 +89,10 @@ async function insertData(run_log, col_name, arr) {
     const queryStr = `INSERT INTO mag.philips_mri_monitoring_data(system_id, host_datetime, date, ${col_name}) VALUES($1, $2, $3, $4)`;
     await db.none(queryStr, arr);
   } catch (error) {
-    let note = { col_name, arr };
-    console.log(error);
-    await addLogEvent(E, run_log, "insertData", cat, note, error);
+    let note = { col_name };
+    const safe = safe_error(error, "insertData");
+    await addLogEvent(E, run_log, "insertData", cat, note, safe);
+    throw safe;
   }
 }
 
@@ -96,8 +106,9 @@ async function update_jsonb_state(run_log, sme, values) {
     const queryStr = `UPDATE mag.philips_mri_json SET process_success = true WHERE capture_time = $1`;
     await db.none(queryStr, values);
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "update_jsonb_state", cat, note, error);
+    const safe = safe_error(error, "update_jsonb_state");
+    await addLogEvent(E, run_log, "update_jsonb_state", cat, note, safe);
+    throw safe;
   }
 }
 
@@ -119,15 +130,9 @@ async function get_captured_datetime_entry(run_log, sme, values) {
     const entry = await db.any(queryStr, values);
     return entry;
   } catch (error) {
-    console.log(error);
-    await addLogEvent(
-      E,
-      run_log,
-      "get_captured_datetime_entry",
-      cat,
-      note,
-      error
-    );
+    const safe = safe_error(error, "get_captured_datetime_entry");
+    await addLogEvent(E, run_log, "get_captured_datetime_entry", cat, note, safe);
+    throw safe;
   }
 }
 
@@ -135,7 +140,6 @@ async function insert_into_secondary_table(run_log, sme, col_name, values) {
   let note = {
     sme,
     col_name,
-    values,
   };
   try {
     await addLogEvent(
@@ -150,15 +154,9 @@ async function insert_into_secondary_table(run_log, sme, col_name, values) {
     await db.none(queryStr, values);
     return;
   } catch (error) {
-    console.log(error);
-    await addLogEvent(
-      E,
-      run_log,
-      "insert_into_secondary_table",
-      cat,
-      note,
-      error
-    );
+    const safe = safe_error(error, "insert_into_secondary_table");
+    await addLogEvent(E, run_log, "insert_into_secondary_table", cat, note, safe);
+    throw safe;
   }
 }
 
@@ -166,7 +164,6 @@ async function update_secondary_table(run_log, sme, col_name, values) {
   let note = {
     sme,
     col_name,
-    values,
   };
   try {
     await addLogEvent(I, run_log, "update_secondary_table", det, note, null);
@@ -174,8 +171,9 @@ async function update_secondary_table(run_log, sme, col_name, values) {
     await db.none(queryStr, values);
     return;
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "update_secondary_table", cat, note, error);
+    const safe = safe_error(error, "update_secondary_table");
+    await addLogEvent(E, run_log, "update_secondary_table", cat, note, safe);
+    throw safe;
   }
 }
 

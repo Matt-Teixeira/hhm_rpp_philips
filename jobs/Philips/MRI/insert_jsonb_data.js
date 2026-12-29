@@ -74,61 +74,40 @@ async function phil_mri_monitor(System, directory) {
         continue;
       }
 
-      // { text, line, pos } (data_acquisition/monitor_read.js). null cache: a new system, read the whole file.
-      let read;
-      if (cached === null) {
-        read = await System.get_all_monitor_data(complete_file_path);
-      } else {
-        read = await System.get_monitor_delta(complete_file_path, cached, file.file_name);
-
-        // null: nothing follows the cached line (a missing one reads the whole file, and a read failure is
-        // undefined: Codex MRI-1-2 P2.10). The cache stays as it is (Codex MRI round 2 P2.5).
-        if (read === null) continue;
-      }
+      // { text, line, start, pos } (data_acquisition/monitor_read.js): the complete lines after the cached one (cached.line
+      // null: the whole file, a new system). null: none, the cache stays as it is (Codex MRI round 2 P2.5) apart from
+      // the idle checkpoint get_monitor_delta writes itself.
+      const read = await System.get_monitor_delta(complete_file_path, cached, file.file_name);
+      if (read === null) continue;
 
       // The file could not be read: the pointer stays, the next capture retries.
       if (read === undefined) {
         note.message = "File could not be read; the pointer stays";
-        await addLogEvent(
-          W,
-          System.run_log,
-          "phil_mri_monitor",
-          det,
-          note,
-          null
-        );
+        await addLogEvent(W, System.run_log, "phil_mri_monitor", det, note, null);
         continue;
       }
+
       const file_data = read.text;
 
-      const matches = file_data.matchAll(
-        philips_re.mri.monitor[file.parsers[0]]
-      );
+      const rows = [];
+      for (const match of file_data.matchAll(philips_re.mri.monitor[file.parsers[0]])) {
+        if (!match.groups.host_time) match.groups.host_time = "00:00:01";
+        rows.push({ ...match.groups });
+      }
 
-      if (!matches) {
+      // No row parsed (Codex MRI round 6 P2-1: an empty array reached the aggregator, which failed on its first element
+      // and blocked every file's checkpoint): the file is left out of the insert and the cache, and read again next time.
+      if (rows.length === 0) {
         note.re = `${philips_re.mri.monitor[file.parsers[0]]}`;
         note.message = "NO MATCH FOUND";
-
-        await addLogEvent(
-          W,
-          System.run_log,
-          "phil_mri_monitor",
-          det,
-          note,
-          null
-        );
+        await addLogEvent(W, System.run_log, "phil_mri_monitor", det, note, null);
         continue;
       }
 
-      jsonData[fileName] = [];
-      for (let match of matches) {
-        if (!match.groups.host_time) match.groups.host_time = "00:00:01";
-        jsonData[fileName].push({ ...match.groups });
-      }
+      jsonData[fileName] = rows;
       // The line to cache once the rows are stored: the last one of THIS read (P2.5), not the file's tail later, with
-      // the byte position just after it (Codex MRI round 4 P2.7).
-      if (read.line !== null) redis_cache.push({ file_name: file.file_name, line: read.line, pos: read.pos, start: read.start });
-      //await System.get_last_monitor_line(complete_file_path, file.file_name);
+      // its bytes as the mark (Codex MRI round 4 P2.7) and the cache pair this read started from (round 6 P2-3).
+      if (read.line !== null) redis_cache.push({ file_name: file.file_name, line: read.line, pos: read.pos, start: read.start, expect: cached.expect });
     }
 
     // Skip db insert step if no new data was pushed into jsonData{}

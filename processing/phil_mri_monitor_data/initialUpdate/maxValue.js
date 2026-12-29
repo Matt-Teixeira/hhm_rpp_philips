@@ -4,6 +4,7 @@ const {
   insertData_agg
 } = require("../../../util/phil_mri_monitor_helpers"); //cryo_comp_malf_minutes
 const { dt_from_pattern } = require("../../../util/dates");
+const safe_error = require("../../../util/safe_error");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -97,8 +98,7 @@ async function maxValue(
       sme: sme,
       column: column
     };
-    console.log(error);
-    await addLogEvent(E, run_log, "initUpdate: maxValue", cat, note, error);
+    await addLogEvent(E, run_log, "initUpdate: maxValue", cat, note, safe_error(error, "initUpdate: maxValue"));
     return false;
   }
 }

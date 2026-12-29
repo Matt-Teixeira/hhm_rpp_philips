@@ -1,6 +1,7 @@
 const maxValue = require("./maxValue");
 const booleanValue = require("./booleanValue");
 const minValue = require("./minValue");
+const safe_error = require("../../../util/safe_error");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -68,8 +69,7 @@ async function initialUpdate(
     await addLogEvent(I, run_log, "initialUpdate", det, note, null);
     return successful_agg;
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "initialUpdate", cat, note, error);
+    await addLogEvent(E, run_log, "initialUpdate", cat, note, safe_error(error, "initialUpdate"));
     return false;
   }
 }

@@ -75,3 +75,33 @@ test("a throwing or fabricating Error.prepareStackTrace hook: no throw, no hook 
     assert.ok(clean(f) && /\n {4}at /.test(f.stack));
   } finally { Error.prepareStackTrace = keep; }
 });
+
+// Codex MRI round 6 P3-1: a protected hook. An accessor (a throwing getter or setter) is never called; a hook that is
+// neither writable nor configurable gives a header-only error; a writable, non-configurable one is set aside and back.
+test("a protected Error.prepareStackTrace: no throw, no hook text, header only when it cannot be set aside", () => {
+  const keep = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+  try {
+    Object.defineProperty(Error, "prepareStackTrace", { configurable: true, get() { throw new Error(P); }, set() { throw new Error(P); } });
+    const e = safe_error(new Error("x"), "op");
+    assert.strictEqual(e.stack, "Error in op");
+    Object.defineProperty(Error, "prepareStackTrace", { configurable: true, get: () => () => `Error\n    at node:${P}:1:1` });
+    assert.strictEqual(safe_error(new Error("x"), "op").stack, "Error in op");
+  } finally {
+    if (keep) Object.defineProperty(Error, "prepareStackTrace", keep); else delete Error.prepareStackTrace;
+  }
+  // frozen hooks cannot be undone in this process: a child process each
+  const { execFileSync } = require("child_process");
+  const mod = JSON.stringify(require.resolve("../safe_error"));
+  for (const writable of [false, true]) {
+    const code = `const se = require(${mod});
+      const hook = () => "Error\\n    at node:${P}:1:1";
+      Object.defineProperty(Error, "prepareStackTrace", { value: hook, writable: ${writable}, configurable: false });
+      const e = se(new Error("x"), "op");
+      process.stdout.write(JSON.stringify({ stack: e.stack, kept: Error.prepareStackTrace === hook }));`;
+    const r = JSON.parse(execFileSync(process.execPath, ["-e", code]).toString());
+    assert.ok(!r.stack.includes(P), r.stack);
+    assert.ok(r.kept, "the hook is back");
+    if (!writable) assert.strictEqual(r.stack, "Error in op");
+    else assert.match(r.stack, /^Error in op\n {4}at /);
+  }
+});

@@ -4,6 +4,7 @@ const {
   update_secondary_table
 } = require("../../../util/phil_mri_monitor_helpers"); //cryo_comp_malf_minutes
 const { convertDT, dt_from_pattern } = require("../../../util/dates");
+const safe_error = require("../../../util/safe_error");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -51,16 +52,8 @@ async function maxValue(run_log, sme, data, column, capture_datetime, time_zone_
     }
     return true;
   } catch (error) {
-    console.log(error);
     let note = { sme: sme, column: column };
-    await addLogEvent(
-      E,
-      run_log,
-      "update_secondary: maxValue",
-      cat,
-      note,
-      error
-    );
+    await addLogEvent(E, run_log, "update_secondary: maxValue", cat, note, safe_error(error, "update_secondary: maxValue"));
     return false;
   }
 }

@@ -4,6 +4,12 @@ const {
   insertData_agg
 } = require("../../../util/phil_mri_monitor_helpers");
 const { dt_from_pattern } = require("../../../util/dates");
+const safe_error = require("../../../util/safe_error");
+const [addLogEvent] = require("../../../utils/logger/log");
+const {
+  type: { E },
+  tag: { cat }
+} = require("../../../utils/logger/enums");
 
 async function minValue(
   run_log,
@@ -80,7 +86,7 @@ async function minValue(
       ]);
     } else {
       let insert_this_dt;
-      if ((sme = "SME15816")) {
+      if (sme === "SME15816") { // was an assignment (sme = ...): every system's last day would have been written under this id
         insert_this_dt = await dt_from_pattern(
           `${data[data.length - 1].host_date} ${
             data[data.length - 1].host_time
@@ -113,8 +119,7 @@ async function minValue(
       sme: sme,
       column: column
     };
-    console.log(error);
-    await addLogEvent(E, run_log, "initUpdate: minValue", cat, note, error);
+    await addLogEvent(E, run_log, "initUpdate: minValue", cat, note, safe_error(error, "initUpdate: minValue"));
     return false;
   }
 }

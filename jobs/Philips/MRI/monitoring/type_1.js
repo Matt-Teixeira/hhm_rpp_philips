@@ -45,7 +45,15 @@ async function type_1(System, directory) {
 
       if (successful_agg) {
         // the last line of the read that produced the stored rows (Codex MRI round 2 P2.5)
-        for (const c of redis_cache) await System.update_redis_monitor_line(c.file_name, c.line, c.pos, c.start);
+        // conditional on the pair each read started from (Codex MRI round 6 P2-3, P2-5); a checkpoint not written
+        // leaves the previous one, and the next capture re-reads (duplicates, never a skip)
+        for (const c of redis_cache) {
+          const r = await System.update_redis_monitor_line(c.file_name, c.line, c.pos, c.start, c.expect);
+          if (r !== "ok") {
+            await addLogEvent(W, System.run_log, "type_1", det,
+              { ...note, file: c.file_name, result: r, message: "Monitor checkpoint not written: the next capture re-reads" }, null);
+          }
+        }
         await update_jsonb_state(System.run_log, System.sysConfigData.id, [
           date
         ]);

@@ -2,6 +2,7 @@ const initialUpdate = require("../../../processing/phil_mri_monitor_data/initial
 const updatePhilMriTable = require("../../../processing/phil_mri_monitor_data/update_secondary_table/updatePhilMriTable");
 const { getSystemDbData } = require("../../../util/phil_mri_monitor_helpers");
 const { compare_dates } = require("../../../util/dates");
+const safe_error = require("../../../util/safe_error");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -84,8 +85,8 @@ async function insertDisplayData(
 
     return successful_agg;
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "insertDisplayData", cat, note, error);
+    await addLogEvent(E, run_log, "insertDisplayData", cat, note, safe_error(error, "insertDisplayData"));
+    return false;
   }
 }
 
