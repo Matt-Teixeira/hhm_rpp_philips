@@ -18,6 +18,8 @@ require.cache[id] = { id, filename: id, loaded: true, exports: async () => {
     get: async (k) => fail("GET", [k]),
     set: async (k, v) => fail("SET", [k, v]),
     del: async (k) => fail("DEL", [k]),
+    multi: () => { const q = []; const c = { set: (k, v) => { q.push(["SET", k, v]); return c; }, del: (k) => { q.push(["DEL", k]); return c; },
+      exec: async () => fail("EXEC", q.flat()) }; return c; },
     quit: async () => { quits.push(1); if (mode === "quit") throw new Error(`quit ${MARK}`); },
   };
 } };
@@ -66,35 +68,53 @@ function with_client(client, fn) {
   return Promise.resolve(fn(H2)).finally(() => { require.cache[id].exports = keep; });
 }
 
-test("a successful write deletes the old mark, writes the line, then the mark; true, nothing logged", async () => {
-  const ops = [];
-  const client = { del: async (k) => { ops.push(["del", k]); }, set: async (k, v) => { ops.push(["set", k, v]); }, quit: async () => {} };
-  await with_client(client, async (H2) => {
+// a MULTI stub: queued commands applied to `store` on exec, or none when exec rejects
+function multi_client(store, { fail_exec = false } = {}) {
+  return {
+    multi: () => {
+      const q = [];
+      const c = { set: (k, v) => { q.push(["set", k, v]); return c; }, del: (k) => { q.push(["del", k]); return c; },
+        exec: async () => { if (fail_exec) throw new Error(`EXECABORT ${q.flat().join(" ")} ${MARK}`); for (const [op, k, v] of q) if (op === "set") store[k] = v; else delete store[k]; return q.map(() => "OK"); } };
+      return c;
+    },
+    quit: async () => {},
+  };
+}
+
+test("round 5 P2-3: the line and its mark are written in one MULTI; no mark deletes the old one in the same MULTI", async () => {
+  const store = { "SME00000.f.dat.pos": '{"pos":1,"start":0,"h":"old"}' };
+  await with_client(multi_client(store), async (H2) => {
     const r = run();
+    assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r, { pos: 120, start: 80, h: "abcd" }), true);
+    assert.deepStrictEqual(store, { "SME00000.f.dat": LINE, "SME00000.f.dat.pos": '{"pos":120,"start":80,"h":"abcd"}' });
     assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r), true);
-    assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r, { pos: 120, h: "abcd" }), true);
-    assert.deepStrictEqual(ops, [
-      ["del", "SME00000.f.dat.pos"], ["set", "SME00000.f.dat", LINE],
-      ["del", "SME00000.f.dat.pos"], ["set", "SME00000.f.dat", LINE], ["set", "SME00000.f.dat.pos", '{"pos":120,"h":"abcd"}'],
-    ]);
+    assert.deepStrictEqual(store, { "SME00000.f.dat": LINE });
     assert.deepStrictEqual(r.log_events, []);
   });
 });
 
-test("a failed mark write: the line stays written (true), the event names the mark step and no value", async () => {
-  const ops = [];
-  const client = {
-    del: async (k) => { ops.push(["del", k]); },
-    set: async (k, v) => { if (k.endsWith(".pos")) throw new Error(`ERR SET ${k} ${v} ${MARK}`); ops.push(["set", k]); },
-    quit: async () => {},
-  };
-  await with_client(client, async (H2) => {
+test("round 5 P2-3: a failed MULTI changes neither key (the previous pair stays usable), returns false, logs no value", async () => {
+  const before = { "SME00000.f.dat": "old line", "SME00000.f.dat.pos": '{"pos":1,"start":0,"h":"old"}' };
+  const store = { ...before };
+  await with_client(multi_client(store, { fail_exec: true }), async (H2) => {
     const r = run();
-    assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r, { pos: 120, h: "abcd" }), true);
-    assert.deepStrictEqual(ops, [["del", "SME00000.f.dat.pos"], ["set", "SME00000.f.dat"]]);
+    assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r, { pos: 120, start: 80, h: "abcd" }), false);
+    assert.deepStrictEqual(store, before);
     assert.strictEqual(r.log_events.length, 1);
-    assert.strictEqual(r.log_events[0].note.step, "mark");
     assert.ok(!JSON.stringify(r.log_events).includes(MARK));
+  });
+});
+
+test("round 5 P2-2: set_monitor_mark writes the mark alone; a failure is false and logs no value", async () => {
+  const sets = [];
+  await with_client({ set: async (k, v) => { sets.push([k, v]); }, quit: async () => {} }, async (H2) => {
+    assert.strictEqual(await H2.set_monitor_mark("SME00000", "f.dat", { pos: 9, start: 3, h: "ab" }, run()), true);
+    assert.deepStrictEqual(sets, [["SME00000.f.dat.pos", '{"pos":9,"start":3,"h":"ab"}']]);
+  });
+  await with_client({ set: async (k, v) => { throw new Error(`ERR ${k} ${v} ${MARK}`); }, quit: async () => {} }, async (H2) => {
+    const r = run();
+    assert.strictEqual(await H2.set_monitor_mark("SME00000", "f.dat", { pos: 9, start: 3, h: "ab" }, r), false);
+    assert.ok(r.log_events.length === 1 && !JSON.stringify(r.log_events).includes(MARK));
   });
 });
 
@@ -105,9 +125,9 @@ test("getRedisLine with_mark: { line, mark }; an unparsable or ill-typed mark is
   await with_client(client, async (H2) => {
     const r = run();
     store["SME00000.f.dat"] = LINE;
-    store["SME00000.f.dat.pos"] = '{"pos":120,"h":"abcd"}';
-    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: { pos: 120, h: "abcd" } });
-    for (const bad of ["{", '{"pos":"120","h":"abcd"}', '{"pos":1.5,"h":"x"}', '{"pos":3}', "null", "7"]) {
+    store["SME00000.f.dat.pos"] = '{"pos":120,"start":80,"h":"abcd"}';
+    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: { pos: 120, start: 80, h: "abcd" } });
+    for (const bad of ["{", '{"pos":"120","start":80,"h":"abcd"}', '{"pos":1.5,"start":0,"h":"x"}', '{"pos":3,"start":0}', '{"pos":120,"h":"abcd"}', "null", "7"]) {
       store["SME00000.f.dat.pos"] = bad;
       assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: null }, bad);
     }

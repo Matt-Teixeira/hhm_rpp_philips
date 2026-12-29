@@ -1,59 +1,78 @@
 "use strict";
-// Philips MRI monitor reads by byte position (PLAN-PHILIPS-MRI-INSIGHTS.md §7; Codex MRI round 4 P1.1, P2.7).
-// A read used to run read/sh/get_monitor_delta.sh with the cached line as a command argument: a failed command put
-// that line (device output) into the exec error, the console and the run log. And matching the cached line's TEXT
-// cannot tell its consumed occurrence from a later identical one: a repeat appended later hid the readings between.
-// Now the read runs in this process, and the cache keeps, next to the line, the byte position just after it in the
-// file (redis/philips_monitoring.js: <SME>.<file>.pos = {pos, h}, h = line_hash of the line it was written with).
-//   mark    the bytes before pos are the cached line: read from pos. A cached line that had no newline yet and has
-//           grown since is read again whole (from its start).
-//   anchor  no usable mark (a value cached before this version, a mark from another line, a rotated, replaced or
-//           rewritten file): the LAST line containing the cached device time, as the old reader did. The first read
-//           after the upgrade keeps the old reader's boundary; every read after it uses the mark.
-//   lost    neither: the whole file is unread (rotated, replaced, scrolled out), so it is read whole.
-// NUL bytes the device writes are removed from the text and from compared lines; a trailing CR is ignored. The
-// whole region is read from one open file, up to the size taken at the start: an append during the read is left
-// for the next one, never half-read.
+// Philips MRI monitor reads by byte position (PLAN-PHILIPS-MRI-INSIGHTS.md §7; Codex MRI round 4 P1.1, P2.7; round 5
+// P2-1, P2-2, P2-4). The read runs in this process: nothing from the cache reaches a command line. Next to the
+// cached line, the cache keeps a mark (redis/philips_monitoring.js: <SME>.<file>.pos = {pos, start, h}): the cached
+// line occupies bytes [start, pos) of the file, its newline last, and h = line_hash of the line.
+//   complete lines only  A read stops at the last newline: bytes after it are a line still being written (the device
+//                        ends every line with LF; a collector check found 1485 of 1486 monitor files ending in LF and
+//                        one in NULs). It is read once its newline is there, so a CRLF that arrives in two writes, or
+//                        a value whose digits arrive in two writes, is read once, whole (round 5 P2-1).
+//   mark    bytes [start, pos) are the cached line and a line of their own: read from pos.
+//   line    a mark that fails (the file was replaced, truncated or rewritten): the cached line's own text, never its
+//           time (round 5 P2-4: the time matched a different reading and skipped it). The FIRST complete line equal
+//           to it: a repeat later in the file can only cause a re-read, never a skip. None: the whole file.
+//   anchor  no mark (a value the old reader cached): the last complete line holding the cached time, the old
+//           reader's boundary. When that line IS the cached line, the read also returns it as `verified`, and the
+//           caller stores its mark even if nothing follows (round 5 P2-2: an idle file used to stay unmarked and
+//           every later read fell back to the time). Neither: the whole file (lost).
+// Lines are compared through one normalisation (norm: NULs removed, outer whitespace trimmed; round 5 P2-4: each
+// side used to strip one CR, so a line ending in two CRs never matched its own hash).
 const fsp = require("node:fs").promises;
 const crypto = require("node:crypto");
 
 const NL = 0x0a;
-const WINDOW = 64 * 1024; // bytes before a mark searched for the start of the cached line (monitor lines are short)
+const MAX_LINE = 16 * 1024 * 1024; // a mark spanning more than this is not a monitor line
 
 // The device time get_redis_line matches out of a cached line (the anchor).
 const ANCHOR = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\d+-[A-Z]+-\d{4}\s+(-)?\d+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d+/;
 
 const strip_nul = (s) => (typeof s === "string" ? s.replace(/\u0000/g, "") : s);
-const clean = (buf) => strip_nul(buf.toString()).replace(/\r$/, "");
-const line_hash = (line) => crypto.createHash("sha1").update(String(line)).digest("hex").slice(0, 16);
+const norm = (s) => strip_nul(String(s)).trim();
+const line_hash = (line) => crypto.createHash("sha1").update(norm(line)).digest("hex").slice(0, 16);
+// a line's text as cached: NULs and a trailing CR removed (the parser's view)
+const text_of = (buf) => strip_nul(buf.toString()).replace(/\r$/, "");
 
-// Lines of buf, last first: { a, b, end } (content a..b, end just after its newline, or buf.length)
+// Complete lines of buf, last first: { a, b, end } (content a..b, b = its newline, end = b + 1)
 function* lines_backward(buf) {
-  let b = buf.length;
-  if (b > 0 && buf[b - 1] === NL) b -= 1; // the last newline closes the last line
-  let end = buf.length;
-  while (b >= 0) {
-    const nl = b > 0 ? buf.lastIndexOf(NL, b - 1) : -1;
-    yield { a: nl + 1, b, end };
-    if (nl < 0) return;
-    end = nl + 1;
-    b = nl;
+  let nl = buf.lastIndexOf(NL);
+  while (nl >= 0) {
+    const prev = nl > 0 ? buf.lastIndexOf(NL, nl - 1) : -1;
+    yield { a: prev + 1, b: nl, end: nl + 1 };
+    nl = prev;
+  }
+}
+function* lines_forward(buf) {
+  let a = 0;
+  for (let nl = buf.indexOf(NL); nl >= 0; nl = buf.indexOf(NL, a)) {
+    yield { a, b: nl, end: nl + 1 };
+    a = nl + 1;
   }
 }
 
-// The last non-blank line with a device time: { line, end } (end relative to buf), or null
+// The last non-blank complete line with a device time: { line, a, end } (relative to buf), or null
 function last_anchor(buf) {
   for (const l of lines_backward(buf)) {
-    const text = clean(buf.subarray(l.a, l.b));
-    if (text.trim() !== "" && ANCHOR.test(text)) return { line: text, end: l.end };
+    const text = text_of(buf.subarray(l.a, l.b));
+    if (text.trim() !== "" && ANCHOR.test(text)) return { line: text, a: l.a, end: l.end };
   }
   return null;
 }
 
-// Just after the last line containing the anchor as text, or null
-function start_from_anchor(buf, anchor) {
+// The last complete line holding the anchor as text: { a, end, same } (same: it is the cached line), or null
+function from_anchor(buf, anchor, line) {
   if (typeof anchor !== "string" || anchor === "") return null;
-  for (const l of lines_backward(buf)) if (clean(buf.subarray(l.a, l.b)).includes(anchor)) return l.end;
+  for (const l of lines_backward(buf)) {
+    const text = strip_nul(buf.subarray(l.a, l.b).toString());
+    if (text.includes(anchor)) return { a: l.a, end: l.end, same: norm(text) === norm(line) };
+  }
+  return null;
+}
+
+// Just after the FIRST complete line equal to the cached line, or null
+function from_line(buf, line) {
+  const want = norm(line);
+  if (want === "") return null;
+  for (const l of lines_forward(buf)) if (norm(buf.subarray(l.a, l.b).toString()) === want) return l.end;
   return null;
 }
 
@@ -69,59 +88,63 @@ async function read_range(fh, start, end) {
   return buf.subarray(0, off);
 }
 
-// -> where the unread bytes start, or null when the position does not hold the cached line
-async function start_from_mark(fh, size, pos, line) {
-  if (!Number.isSafeInteger(pos) || pos <= 0 || pos > size || typeof line !== "string" || line === "") return null;
-  const from = Math.max(0, pos - WINDOW);
-  const win = await read_range(fh, from, Math.min(size, pos + 1));
-  const at = pos - from; // index of pos in win
-  const closed = win[at - 1] === NL; // the cached line ended with its newline
-  const line_end = closed ? at - 1 : at;
-  const nl = line_end > 0 ? win.lastIndexOf(NL, line_end - 1) : -1;
-  if (nl < 0 && from > 0) return null; // longer than the window: not a cached line
-  const ls = nl + 1;
-  if (clean(win.subarray(ls, line_end)) !== line) return null;
-  if (!closed && at < win.length && win[at] !== NL) return from + ls; // the open line grew: read it again whole
-  return pos;
+// -> true when bytes [start, pos) of the file are the cached line, newline last, at the start of a line
+async function mark_holds(fh, size, mark, line) {
+  const { pos, start } = mark || {};
+  if (!Number.isSafeInteger(pos) || !Number.isSafeInteger(start) || start < 0 || pos <= start || pos > size || pos - start > MAX_LINE) return false;
+  const from = start > 0 ? start - 1 : 0;
+  const buf = await read_range(fh, from, pos);
+  if (buf.length !== pos - from || buf[buf.length - 1] !== NL) return false;
+  if (start > 0 && buf[0] !== NL) return false; // the line must begin at start
+  return norm(buf.subarray(start - from, buf.length - 1).toString()) === norm(line);
 }
 
-// cached: null (read the whole file) or { anchor, line, mark } (mark: { pos } or null).
-// -> { mode: "whole" | "mark" | "anchor" | "lost", mark_failed, text, line, pos }
-//    text: the unread part (NULs removed); line/pos: the line to cache after it is stored and the position just
-//    after it (null: no line with a device time in the read).
+// cached: null (read the whole file) or { anchor, line, mark } (mark: { pos, start } or null).
+// -> { mode: "whole" | "mark" | "line" | "anchor" | "lost", mark_failed, text, line, pos, start, verified }
+//    text: the unread complete lines (NULs removed); line / start / pos: the line to cache after they are stored and
+//    its bytes (null: no line with a device time in the read); verified: { start, pos } of the cached line itself,
+//    found by the anchor (an unmarked cache), for its mark.
 async function read_monitor(file_path, cached) {
   const fh = await fsp.open(file_path, "r");
   try {
     const { size } = await fh.stat();
     let mode = "whole";
-    let start = 0;
+    let begin = 0;
     let mark_failed = false;
+    let verified = null;
     let buf = null;
-    if (cached) {
-      const s = cached.mark ? await start_from_mark(fh, size, cached.mark.pos, cached.line) : null;
-      if (s !== null) {
-        mode = "mark";
-        start = s;
+    if (cached && cached.mark && (await mark_holds(fh, size, cached.mark, cached.line))) {
+      mode = "mark";
+      begin = cached.mark.pos;
+    } else if (cached) {
+      buf = await read_range(fh, 0, size);
+      if (cached.mark) {
+        mark_failed = true;
+        const e = from_line(buf, cached.line);
+        mode = e === null ? "lost" : "line";
+        begin = e === null ? 0 : e;
       } else {
-        mark_failed = !!cached.mark;
-        buf = await read_range(fh, 0, size);
-        const a = start_from_anchor(buf, cached.anchor);
-        mode = a === null ? "lost" : "anchor";
-        start = a === null ? 0 : a;
+        const f = from_anchor(buf, cached.anchor, cached.line);
+        mode = f === null ? "lost" : "anchor";
+        begin = f === null ? 0 : f.end;
+        if (f && f.same) verified = { start: f.a, pos: f.end };
       }
     }
-    const region = buf ? buf.subarray(start) : await read_range(fh, start, size);
+    const rest = buf ? buf.subarray(begin) : await read_range(fh, begin, size);
+    const region = rest.subarray(0, rest.lastIndexOf(NL) + 1); // complete lines only
     const last = last_anchor(region);
     return {
       mode,
       mark_failed,
       text: strip_nul(region.toString()),
       line: last ? last.line : null,
-      pos: last ? start + last.end : null,
+      start: last ? begin + last.a : null,
+      pos: last ? begin + last.end : null,
+      verified,
     };
   } finally {
     await fh.close();
   }
 }
 
-module.exports = { read_monitor, line_hash, strip_nul, ANCHOR, last_anchor, start_from_anchor, WINDOW };
+module.exports = { read_monitor, line_hash, norm, strip_nul, ANCHOR, last_anchor, from_anchor, from_line, MAX_LINE };

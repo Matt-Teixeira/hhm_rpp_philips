@@ -60,3 +60,18 @@ test("an operation outside the shape is 'unknown'; non-objects give the plain he
   assert.strictEqual(safe_error(`${P}`, "op").message, "Error in op");
   assert.strictEqual(safe_error(undefined, "op").code, null);
 });
+
+// Codex MRI round 5 P3-2: V8 formats a captured stack lazily, through Error.prepareStackTrace
+test("a throwing or fabricating Error.prepareStackTrace hook: no throw, no hook text, the hook restored", () => {
+  const keep = Error.prepareStackTrace;
+  try {
+    const thrower = () => { throw new Error(P); };
+    Error.prepareStackTrace = thrower;
+    const e = safe_error(new Error("x"), "op");
+    assert.match(e.stack, /^Error in op\n {4}at /);
+    assert.strictEqual(Error.prepareStackTrace, thrower);
+    Error.prepareStackTrace = () => `Error\n    at node:${P}:1:1`;
+    const f = safe_error(new Error("x"), "op");
+    assert.ok(clean(f) && /\n {4}at /.test(f.stack));
+  } finally { Error.prepareStackTrace = keep; }
+});

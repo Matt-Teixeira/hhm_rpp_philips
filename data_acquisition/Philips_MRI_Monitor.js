@@ -1,6 +1,7 @@
 const {
   getRedisLine,
-  updateRedisLine
+  updateRedisLine,
+  set_monitor_mark
 } = require("../redis/philips_monitoring");
 const { read_monitor, line_hash, strip_nul, ANCHOR } = require("./monitor_read");
 const execLastMod = require("../read/exec-file_last_mod");
@@ -128,12 +129,13 @@ class PHILIPS_MRI_MONITORING {
     if (!with_line) return matched_last_line[0];
     const line = last_line.replace(/\r$/, "");
     const m = cached.mark;
-    const mark = m && Number.isSafeInteger(m.pos) && m.pos > 0 && m.h === line_hash(line) ? { pos: m.pos } : null;
+    const mark = m && Number.isSafeInteger(m.pos) && Number.isSafeInteger(m.start) && m.pos > m.start && m.start >= 0 && m.h === line_hash(line)
+      ? { pos: m.pos, start: m.start } : null;
     return { anchor: matched_last_line[0], line, mark };
   }
 
-  // pos: the byte position just after the line in the file (read_monitor), stored next to it
-  async update_redis_monitor_line(file_name, line, pos = null) {
+  // start / pos: the line's bytes in the file (read_monitor), stored next to it as its mark
+  async update_redis_monitor_line(file_name, line, pos = null, start = null) {
     line = strip_nul(line);
     let note = {
       job_id: this.job_id,
@@ -151,7 +153,7 @@ class PHILIPS_MRI_MONITORING {
         null
       );
 
-      const mark = Number.isSafeInteger(pos) && pos > 0 ? { pos, h: line_hash(line) } : null;
+      const mark = Number.isSafeInteger(pos) && Number.isSafeInteger(start) && pos > start && start >= 0 ? { pos, start, h: line_hash(line) } : null;
       return await updateRedisLine(this.sme, file_name, line, this.run_log, mark);
     } catch (error) {
       await addLogEvent(
@@ -169,7 +171,8 @@ class PHILIPS_MRI_MONITORING {
   // cached: get_redis_line(file, true). -> the read ({ text, line, pos }) of what follows the cached line; null:
   // nothing follows it; undefined: the file could not be read (the caller keeps the pointer). Nothing from the
   // cached line reaches a command, a note or an error (Codex MRI round 4 P1.1).
-  async get_monitor_delta(complete_file_path, cached) {
+  // file_name: the cache key's file part (an unmarked cache verified by this read gets its mark: round 5 P2-2)
+  async get_monitor_delta(complete_file_path, cached, file_name = null) {
     let note = {
       job_id: this.job_id,
       sme: this.sme,
@@ -195,8 +198,8 @@ class PHILIPS_MRI_MONITORING {
           this.run_log,
           "PHILIPS_MRI_MONITORING: get_monitor_delta",
           det,
-          { job_id: this.job_id, sme: this.sme, file: complete_file_path,
-            message: "Cached position does not hold the cached line: matching the cached time instead" },
+          { job_id: this.job_id, sme: this.sme, file: complete_file_path, mode: read.mode,
+            message: "Cached position does not hold the cached line (replaced, truncated or rewritten): reading after the first copy of that line, or the whole file" },
           null
         );
       }
@@ -218,8 +221,12 @@ class PHILIPS_MRI_MONITORING {
         return read;
       }
 
-      // null: nothing but blank space follows the cached line
+      // null: nothing but blank space follows the cached line. An old line-only cache the anchor found exactly gets
+      // its mark now (round 5 P2-2), so the next read is by position.
       if (read.text.trim() === "") {
+        if (read.verified && file_name) {
+          await set_monitor_mark(this.sme, file_name, { ...read.verified, h: line_hash(cached.line) }, this.run_log);
+        }
         // Get file's last mod datetime
         const file_mod_datetime = await execLastMod(this.lastModPath, [
           complete_file_path

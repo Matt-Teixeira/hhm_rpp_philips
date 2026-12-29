@@ -79,7 +79,7 @@ async function phil_mri_monitor(System, directory) {
       if (cached === null) {
         read = await System.get_all_monitor_data(complete_file_path);
       } else {
-        read = await System.get_monitor_delta(complete_file_path, cached);
+        read = await System.get_monitor_delta(complete_file_path, cached, file.file_name);
 
         // null: nothing follows the cached line (a missing one reads the whole file, and a read failure is
         // undefined: Codex MRI-1-2 P2.10). The cache stays as it is (Codex MRI round 2 P2.5).
@@ -127,7 +127,7 @@ async function phil_mri_monitor(System, directory) {
       }
       // The line to cache once the rows are stored: the last one of THIS read (P2.5), not the file's tail later, with
       // the byte position just after it (Codex MRI round 4 P2.7).
-      if (read.line !== null) redis_cache.push({ file_name: file.file_name, line: read.line, pos: read.pos });
+      if (read.line !== null) redis_cache.push({ file_name: file.file_name, line: read.line, pos: read.pos, start: read.start });
       //await System.get_last_monitor_line(complete_file_path, file.file_name);
     }
 
@@ -146,6 +146,10 @@ async function phil_mri_monitor(System, directory) {
       System.sme,
       jsonData
     ]);
+
+    // The insert failed (logged, sanitised, by the helper): no aggregation, and the cache stays where it is, so the
+    // next capture reads the same lines (Codex MRI round 5 P1-1)
+    if (!date) return [null, null, null];
 
     // send data to be aggregated
     return [jsonData, date, redis_cache];

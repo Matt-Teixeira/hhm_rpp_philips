@@ -24,7 +24,8 @@ function parse_mark(raw) {
   if (typeof raw !== "string") return null;
   try {
     const m = JSON.parse(raw);
-    return m && typeof m === "object" && Number.isSafeInteger(m.pos) && typeof m.h === "string" ? { pos: m.pos, h: m.h } : null;
+    return m && typeof m === "object" && Number.isSafeInteger(m.pos) && Number.isSafeInteger(m.start) && typeof m.h === "string"
+      ? { pos: m.pos, start: m.start, h: m.h } : null;
   } catch (_) {
     return null;
   }
@@ -51,28 +52,43 @@ async function getRedisLine(sme, file, run_log, with_mark = false) {
   }
 }
 
-// -> true when the line was written. The old mark is deleted first and the new one ({ pos, h }) written after the
-// line, so a mark never outlives its line: a failed mark write leaves none, and the next read matches the cached
-// time instead (logged, still true). A failed delete writes nothing (false), as any failed cache write.
+// -> true when the line and its mark were written, false when nothing was (logged). Both go in one MULTI (Codex MRI
+// round 5 P2-3): the line and the mark change together or not at all, so a failure keeps the previous pair, a
+// boundary the next read can still use (it re-reads what this capture stored, never skips). It used to delete the
+// mark, set the line, then set the mark: a failed last step left the line without a mark, and the next read fell
+// back to the cached time. mark null: the mark is deleted with the same MULTI.
 async function updateRedisLine(sme, file, first_line, run_log, mark = null) {
   if (!first_line) return false;
   const note = { sme, file, line_length: String(first_line).length };
   let redisClient = null;
   try {
     redisClient = await initRedis();
-    await redisClient.del(MARK(sme, file));
-    await redisClient.set(`${sme}.${file}`, first_line);
+    const m = redisClient.multi().set(`${sme}.${file}`, first_line);
+    if (mark) m.set(MARK(sme, file), JSON.stringify({ pos: mark.pos, start: mark.start, h: mark.h }));
+    else m.del(MARK(sme, file));
+    await m.exec();
+    return true;
   } catch (error) {
     await addLogEvent(E, run_log, "updateRedisLine", cat, note, safe_error(error, "updateRedisLine"));
-    await close(redisClient);
     return false;
+  } finally {
+    await close(redisClient);
   }
+}
+
+// The mark alone, for a cached line the reader has just verified in the file (Codex MRI round 5 P2-2: an old
+// line-only cache with nothing new after it never got one, and every later read fell back to the cached time). The
+// line is not written: if it changed meanwhile, the mark's hash no longer matches it and the mark is not used.
+async function set_monitor_mark(sme, file, mark, run_log) {
+  const note = { sme, file };
+  let redisClient = null;
   try {
-    if (mark) await redisClient.set(MARK(sme, file), JSON.stringify({ pos: mark.pos, h: mark.h }));
+    redisClient = await initRedis();
+    await redisClient.set(MARK(sme, file), JSON.stringify({ pos: mark.pos, start: mark.start, h: mark.h }));
     return true;
   } catch (error) {
-    await addLogEvent(E, run_log, "updateRedisLine", cat, { ...note, step: "mark" }, safe_error(error, "updateRedisLine mark"));
-    return true;
+    await addLogEvent(E, run_log, "set_monitor_mark", cat, note, safe_error(error, "set_monitor_mark"));
+    return false;
   } finally {
     await close(redisClient);
   }
@@ -110,6 +126,7 @@ async function get_last_cached_file(sme, rmmu_file_type, run_log) {
 module.exports = {
   getRedisLine,
   updateRedisLine,
+  set_monitor_mark,
   update_redis_last_file,
   get_last_cached_file,
 };

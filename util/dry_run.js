@@ -138,14 +138,25 @@ function guardPg(db) {
   }
 }
 
+// The key and each value's LENGTH only (Codex MRI round 5 P1-1): a cached value can be device output (a monitor line).
 function recordRedis(cmd, args) {
   const key = String(args[0] ?? "");
   const name = cmd.toUpperCase();
   stats.redis[name] = (stats.redis[name] || 0) + 1;
-  let shown = args.map((a) => String(a)).join(" ");
-  if (shown.length > 300) shown = shown.slice(0, 300) + "...";
-  out(`-- [redis] ${name} ${shown}`);
+  let shown = key.length > 200 ? key.slice(0, 200) + "..." : key;
+  const values = args.slice(1).map((a) => `<${String(a).length} chars>`).join(" ");
+  out(`-- [redis] ${name} ${shown}${values ? ` ${values}` : ""}`);
   return key;
+}
+
+// MULTI in dry run: the queued writes are recorded, EXEC sends nothing
+function dryMulti() {
+  const chain = {
+    set: (...a) => { recordRedis("set", a); return chain; },
+    del: (...a) => { recordRedis("del", a); return chain; },
+    exec: async () => [],
+  };
+  return chain;
 }
 
 // Wrap a connected node-redis client so writes become no-ops.
@@ -161,6 +172,7 @@ function guardRedis(client) {
           return cmd === "LPUSH" || cmd === "RPUSH" || cmd === "DEL" ? 0 : "OK";
         };
       }
+      if (prop === "multi") return () => dryMulti();
       if (prop === "set" || prop === "del" || prop === "lPush" || prop === "rPush") {
         return async (...args) => {
           recordRedis(prop, args);

@@ -208,3 +208,29 @@ test("coverage: logged needs counted lines; a spanned day without them is silent
   assert.match(COVERAGE_SQL, /CASE WHEN coalesce\(l\.lines, 0\) > 0 THEN 'logged' WHEN c\.captures IS NOT NULL THEN 'silent' ELSE 'unknown' END/);
   assert.doesNotMatch(COVERAGE_SQL, /no_data/);
 });
+
+// Codex MRI round 5 P2-6: pending days print as records whose system_id the CLI redacts; a map key was printed as stored
+test("pending_records: one record per key, system_id redacted on print, days as a count", () => {
+  const { redact_out } = require("../vocab");
+  const recs = D.pending_records({ PROBEWORD: ["2026-12-01"], "S|x": ["2026-12-01", "2026-12-02"], SME00001: ["2026-12-03"] });
+  const out = JSON.stringify(redact_out({ pending_after: recs }));
+  assert.ok(!out.includes("PROBEWORD") && !out.includes("S|x"));
+  assert.deepStrictEqual(redact_out(recs), [{ system_id: "<unreviewed>", days: 1 }, { system_id: "SME00001", days: 1 }, { system_id: "<unreviewed>", days: 2 }]);
+  assert.deepStrictEqual(D.pending_records({}), []);
+});
+
+test("run_derive --apply --full: an orphan pending key is printed as a redacted record (load's lock and preflight stubbed)", async () => {
+  const lid = require.resolve("../load"), did = require.resolve("../derive");
+  const real_load = require.cache[lid], real_derive = require.cache[did];
+  require.cache[lid] = { ...real_load, exports: { ...real_load.exports, with_lock: (db, fn) => fn(db), preflight: async () => ({ user: "w", schema_version: 13 }) } };
+  delete require.cache[did];
+  try {
+    const D2 = require("../derive");
+    const c = stub({ pending: { PROBEWORD: ["2026-12-01"] } });
+    c.any = async () => []; // SYSTEMS_SQL: the orphan has no captures, facts or daily rows
+    const r = await D2.run_derive(c, { mode: "apply", full: true, run_id: "r" });
+    const printed = JSON.stringify(require("../vocab").redact_out(r));
+    assert.ok(!printed.includes("PROBEWORD"), printed);
+    assert.deepStrictEqual(r.pending_after, [{ system_id: "PROBEWORD", days: 1 }]);
+  } finally { require.cache[lid] = real_load; require.cache[did] = real_derive; }
+});

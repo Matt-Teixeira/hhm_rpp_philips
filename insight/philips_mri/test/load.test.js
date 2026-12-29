@@ -441,3 +441,39 @@ test("generation pin: with_lock + apply preflight pin it; a write under another 
   await assert.rejects(L.with_lock(lockdb(pf([])), async (conn) => { await L.preflight(conn, { mode: "apply" }); throw new Error("body"); }), /body/);
   assert.deepStrictEqual({ ...L.PIN }, { active: false, gen: null });
 });
+
+// Codex MRI round 5 P2-5: malformed cursor / end pairs restart at July 1, never throw
+test("sweep_slice: invalid Dates and rolled-over days restart the pair at 07-01 (no RangeError)", () => {
+  const since = "2026-12-28T00:00:00.000Z";
+  const bad = [
+    { sweep_next: "2026-09-00", sweep_end: "2026-12-26T00:00:00.000Z" },
+    { sweep_next: "2026-99-01", sweep_end: null },
+    { sweep_next: "2026-08-01", sweep_end: "2026-09-31T00:00:00.000Z" },
+    { sweep_next: "2026-08-01", sweep_end: "2026-12-26T00:00:00Z" },
+    { sweep_next: "2026-08-01", sweep_end: "2026-13-01T00:00:00.000Z" },
+    { sweep_next: "2026-02-30", sweep_end: "2026-12-26T00:00:00.000Z" },
+  ];
+  for (const b of bad) {
+    const s = L.sweep_slice({ ...b, sweep_passes: 2 }, since);
+    assert.deepStrictEqual([s.from, s.end, s.passes], ["2026-07-01T00:00:00.000Z", since, 2], JSON.stringify(b));
+  }
+  // a valid pair continues
+  const ok = L.sweep_slice({ sweep_next: "2026-08-01", sweep_end: "2026-12-26T00:00:00.000Z", sweep_passes: 2 }, since);
+  assert.deepStrictEqual([ok.from, ok.end], ["2026-08-01T00:00:00.000Z", "2026-12-26T00:00:00.000Z"]);
+});
+
+// Codex MRI round 5 P3-1: one lock scope at a time; a checkpoint under the lock needs the pin
+test("with_lock refuses a nested scope (the outer pin survives); write_job under the lock without a pin fails closed", async () => {
+  const c = pf([]);
+  const unlocks = [];
+  c.one = ((one) => async (sql, p) => (/pg_try_advisory_lock/.test(sql) ? { got: true } : /pg_advisory_unlock/.test(sql) ? (unlocks.push(1), { ok: true }) : one(sql, p)))(c.one);
+  const lockdb = { task: async (fn) => fn(c) };
+  await L.with_lock(lockdb, async (conn) => {
+    await assert.rejects(L.write_job(conn, { job: L.JOB, watermark_id: 1, run_id: "r", started_at: new Date(), status: "ok", stats: {} }), /before the apply preflight pinned/);
+    await L.preflight(conn, { mode: "apply" });
+    await assert.rejects(L.with_lock(lockdb, async () => "inner"), /already open in this process/);
+    assert.deepStrictEqual({ ...L.PIN }, { active: true, gen: GEN }, "the outer pin survives the refused inner scope");
+  });
+  assert.deepStrictEqual({ ...L.PIN }, { active: false, gen: null });
+  assert.strictEqual(unlocks.length, 2, "the inner acquisition was released too");
+});

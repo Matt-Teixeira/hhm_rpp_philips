@@ -186,6 +186,10 @@ async function derive_step(conn, { full = false, run_id = null, started_at = new
   }
 }
 
+// The pending map ({ system_id: [days] }) as records for output (Codex MRI round 5 P2-6): the CLI redacts system_id
+// FIELDS (vocab.js redact_out); a map key was printed as stored. One record per key, so two unknown ids stay two.
+const pending_records = (p) => Object.keys(p || {}).sort().map((system_id) => ({ system_id, days: Array.isArray(p[system_id]) ? p[system_id].length : 0 }));
+
 async function run_derive(db, { mode, full = false, run_id = null, verify = null, log = () => {}, rebuild = rebuild_families, safe_message }) {
   if (!["rehearse", "apply"].includes(mode)) throw new Error(`bad mode ${mode}`);
   const started_at = new Date();
@@ -195,7 +199,7 @@ async function run_derive(db, { mode, full = false, run_id = null, verify = null
     log(`preflight: user=${pre.user} schema_version=${pre.schema_version}; ${systems.length} systems`);
     if (mode === "apply") {
       const r = await derive_step(conn, { full, run_id, started_at, rebuild, safe_message });
-      return { stats: r.stats, preflight: pre, pending_after: r.pending_after };
+      return { stats: r.stats, preflight: pre, pending_after: pending_records(r.pending_after) };
     }
     return conn.tx(async (t) => {
       const pending_before = await read_pending(t);
@@ -230,7 +234,7 @@ async function run_derive(db, { mode, full = false, run_id = null, verify = null
 }
 
 module.exports = {
-  run_derive, derive_step, derive_daily, rebuild_families, rebuild_families_tx, build_families, family_label, families_owed, write_last_run,
+  run_derive, pending_records, derive_step, derive_daily, rebuild_families, rebuild_families_tx, build_families, family_label, families_owed, write_last_run,
   daily_select, DAILY_FULL, DAILY_DAYS, DAILY_COLS, FAMILIES_ROWS_SQL, FAMILIES_COLS, SYSTEMS_SQL, FINGERPRINT_SQL, TOUCHED_CHECK_DAYS,
   SEVERITY_METRICS, GAUGES,
 };

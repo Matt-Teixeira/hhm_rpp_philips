@@ -2,11 +2,14 @@
 const db = require("../../utils/db/pg-pool");
 const { DateTime } = require("luxon");
 const [addLogEvent] = require("../../utils/logger/log");
+const safe_error = require("../../util/safe_error");
 const {
   type: { I, W, E },
   tag: { cal, cat, det },
 } = require("../../utils/logger/enums");
 
+// -> the capture time, or null when the insert failed. The error is logged through safe_error only (Codex MRI round 5
+// P1-1): pg-promise attaches the formatted query, which holds the monitor readings, to a database error.
 async function insertJsonB(job_id, run_log, values_array) {
   const sme = values_array[0];
   let note = {
@@ -27,8 +30,8 @@ async function insertJsonB(job_id, run_log, values_array) {
 
     return date;
   } catch (error) {
-    console.log(error);
-    await addLogEvent(E, run_log, "insertJsonB", cat, note, error);
+    await addLogEvent(E, run_log, "insertJsonB", cat, note, safe_error(error, "insertJsonB"));
+    return null;
   }
 }
 

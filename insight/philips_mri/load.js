@@ -281,6 +281,8 @@ const STALE_GEN = "refusing: the insight schema generation changed since this ru
 
 async function write_job(c, { watermark_id, run_id, started_at, status, stats, job = JOB }) {
   const p = [job, watermark_id, run_id, started_at, status, JSON.stringify(stats)];
+  // under the lock a checkpoint needs the pinned generation (Codex MRI round 5 P3-1: fail closed, never unconditional)
+  if (PIN.active && PIN.gen === null) throw new Error("refusing: a checkpoint under the lock before the apply preflight pinned the schema generation");
   const pinned = PIN.gen !== null;
   if (pinned) p.push(PIN.gen);
   const r = await c[pinned ? "result" : "none"](`INSERT INTO insight.job_state (job_name, watermark_id, last_run_id, last_run_started_at, last_run_finished_at, last_run_status, last_run_stats, updated_at)
@@ -301,6 +303,11 @@ async function with_lock(db, fn) {
   return db.task(async (conn) => {
     const a = await conn.one("SELECT pg_try_advisory_lock(hashtext($1)) AS got", [LOCK_KEY]);
     if (!a.got) return { skipped: "another Philips MRI extract holds the lock" };
+    // one lock scope per process at a time (Codex MRI round 5 P3-1): an inner scope's release cleared the outer pin
+    if (PIN.active) {
+      await conn.one("SELECT pg_advisory_unlock(hashtext($1)) AS ok", [LOCK_KEY]);
+      throw new Error("refusing: a Philips MRI lock scope is already open in this process (nested or concurrent writers)");
+    }
     Object.assign(PIN, { active: true, gen: null }); // the preflight inside fn pins the generation (write_job)
     try { return await fn(conn); } finally {
       Object.assign(PIN, { active: false, gen: null });
@@ -386,9 +393,12 @@ async function extract_step(conn, { run_id, started_at = new Date(), system = nu
 //   pass is ~180 runs (~4 days); MRI-5 measures the slice query before SWEEP_DAYS is raised.
 const SWEEP_DAYS = 1;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-// a calendar day (2026-09-31 is not one: Date would roll it to 10-01)
-const valid_day = (d) => typeof d === "string" && DAY_RE.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
-const valid_ts = (t) => typeof t === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(t) && !Number.isNaN(Date.parse(t));
+// A calendar day, and an instant exactly as toISOString writes it (Codex MRI round 5 P2-5): 2026-09-31 rolls to 10-01,
+// and 2026-09-00 or month 99 is an invalid Date whose toISOString throws. Both are checked by a finite parse that
+// formats back to the same text, never by formatting first.
+const round_trips = (text, iso) => { const t = Date.parse(iso); return Number.isFinite(t) && new Date(t).toISOString() === text; };
+const valid_day = (d) => typeof d === "string" && DAY_RE.test(d) && round_trips(`${d}T00:00:00.000Z`, `${d}T00:00:00Z`);
+const valid_ts = (t) => typeof t === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(t) && round_trips(t, t);
 // prev: the last successful continuous reconcile's stats ({ sweep_next, sweep_end, sweep_passes }) or null.
 // -> { from, to, next, end, passes } for the slice to re-check (end: the pinned pass end; next: the cursor after this
 //    slice, HISTORY_START once the pass is done, end then null so the next run pins a new one; passes: completed
@@ -399,8 +409,10 @@ function sweep_slice(prev, since_iso, sweep_days = SWEEP_DAYS) {
   const start = Date.parse(`${HISTORY_START}T00:00:00Z`);
   if (!(start < since)) return null;
   let passes = Number.isSafeInteger(p.sweep_passes) && p.sweep_passes >= 0 ? p.sweep_passes : 0;
-  let end = valid_ts(p.sweep_end) ? Math.min(Date.parse(p.sweep_end), since) : null;
-  let lo = valid_day(p.sweep_next) && p.sweep_next >= HISTORY_START ? Date.parse(`${p.sweep_next}T00:00:00Z`) : start;
+  // the cursor and the end are one state: either invalid, and the pair restarts at the history start
+  const ok = valid_ts(p.sweep_end) && valid_day(p.sweep_next) && p.sweep_next >= HISTORY_START;
+  let end = ok ? Math.min(Date.parse(p.sweep_end), since) : null;
+  let lo = ok ? Date.parse(`${p.sweep_next}T00:00:00Z`) : start;
   if (end === null || !(end > start)) { end = since; lo = start; } // a new pass (or an unusable state): pin it now
   else if (!(lo < end)) { end = since; lo = start; passes += 1; } // a cursor at or past the end: that pass is done
   const hi = Math.min(lo + sweep_days * 864e5, end);
