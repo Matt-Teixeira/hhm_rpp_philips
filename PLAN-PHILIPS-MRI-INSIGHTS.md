@@ -6,7 +6,9 @@ last change `ddf4360`), rehearsed (§8.5), yours to apply. **MRI-2 built**: logc
 (`0a47687`, §9.6), the magnet extract (`f374317`, §9.3) and the throttled backfill with the watermark hand-over
 (`420b8b2`, §9.4); prod dry runs equal the independent SQL. **MRI-3 built** (§10): daily, families, the pending
 days, read-only coverage / capabilities / inventory; local PG check clean. **Codex round 2 fixed** (§9.8: 4 P1,
-8 P2, 4 P3; §9.7 rollback). Next: Codex round 3 (`REVIEW-MRI-ROUND3-HANDOFF.md`), then MRI-4 findings.
+8 P2, 4 P3; §9.7 rollback). **Codex round 3 fixed** (§9.9, 2026-12-29: 2 P1, 5 P2, 2 P3). Next: Codex round 4
+(`REVIEW-MRI-ROUND4-HANDOFF.md`, the round-3 fixes only), then the prod rollout, then MRI-4 findings (groundwork:
+`~/philips_mri_evidence/mri4/`).
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -658,10 +660,19 @@ Every `philips_mri_*` row in `insight.job_state` is a checkpoint for rows in 013
 watermarks, the backfill's progress, the reconcile checkpoint, derive's pending days. Rolling 013 back empties the
 tables, so the rows must go too. `013.down` now ends them in one statement
 (`DELETE FROM insight.job_state WHERE job_name LIKE 'philips\_mri\_%'`), and no other job row is touched. Every
-writer's preflight (`load.js` `stale_checkpoints`) refuses to run on a checkpoint whose rows are missing:
+writer's preflight (`load.js` `stale_checkpoints`; round 3 P2-3 / P3-2) refuses to run on a checkpoint row (extract,
+backfill, continuous reconcile, RMMU, STT) when:
 
-- the extract watermark, the backfill (once it has read capture groups), or a reconcile checkpoint, with no captures;
-- an RMMU or STT magnet watermark with no facts from that source.
+- **it was written under another schema generation, or none.** Every checkpoint write stamps
+  `last_run_stats.gen` = the OIDs of 013's four data tables; re-applying 013 creates them under new OIDs. A restored
+  backup of the old rows is refused too;
+- **within one generation, it stored rows the tables no longer hold** (a table emptied by hand): a positive
+  `groups_total` (capture groups stored, cumulative, written in the same transaction as the rows) with no captures,
+  or a positive `facts_total` (magnet facts inserted) with no facts of that source.
+
+A checkpoint that stored nothing (all rows skipped, empty days, the hand-over's watermark) claims nothing and is not
+refused: round 2's test, a positive watermark with empty tables, refused those valid states. The derive row (pending
+days ask for a recompute; they never let a source row be skipped) and the manual reconcile row are not checked.
 
 The refusal names each stale row. To reset: delete every `philips_mri_*` job_state row, then start again at the
 backfill (§9.4). There is no partial reset; derive rebuilds in full after a backfill anyway.
@@ -756,6 +767,41 @@ backfill (§9.4). There is no partial reset; derive rebuilds in full after a bac
   - The 6 h window on 12-28 gives 2,228 rows, 0 differences.
   - Magnet, full history, per device day: RMMU 573,415 rows → 3,146 facts (86 cells, 0 differences); STT 488,777
     rows → 247,369 facts (222,659 cells, 0 differences).
+
+### 9.9 Codex review round 3 (`REVIEW-MRI-ROUND3-CODEX.md`, 2 P1 / 5 P2 / 2 P3): what changed, 2026-12-29
+
+11 of the 16 round-2 findings closed; the 9 new ones, all accepted:
+
+| Finding | Change |
+|---|---|
+| **P1-1** a failed monitor cache write logged the whole line | `redis/philips_monitoring.js`: every note carries the key's parts and `line_length`, never a value; errors go through `util/safe_error`; the client is opened and closed in one scope (`finally`, a failed quit ignored). A failed cache read is `undefined`: the monitor job skips that file (`insert_jsonb_data.js`), later files are still read. Test: the **real** helper and the **real** logger against a Redis stub that rejects (`redis_monitor_helper.test.js`) |
+| **P1-2** a fabricated `node:` frame passed | `util/safe_error.js` reads **nothing** from the supplied stack (its message is part of it, so no filter can tell an injected frame). Frames are generated at the call site (`Error.captureStackTrace`), kept as `at <file>:<line>:<col>` for repo files and `node:` internals |
+| **P2-1** unreviewed system ids in reports; a `\|` in an id shifted fields | `vocab.js`: a system id is printed only as `SME` + five digits (all 23 Philips MRI systems); anything else is `<unreviewed>`; one rule for the three checks (`verify_magnet` uses it). Severity samples use tuple keys (JSON), and the capture time and source id are validated; the dry run's per-metric summary (`cli.js by_metric`) redacts the metric |
+| **P2-2** the first reconcile could miss an older late group for good | **The sweep** (`load.js` `sweep_slice`): every continuous reconcile also re-checks one slice of `SWEEP_DAYS` (1) capture days from a cursor (`stats.sweep_next`) that walks from 2026-07-01 up to its window and wraps. A group with no captures row and ids at or below the watermark is what it finds. One pass = (days since 07-01) runs; MRI-5 sets the cadence |
+| **P2-3** zero-output runs tripped the rollback guard | The schema generation (§9.7) replaces "a positive watermark with empty tables". `groups_total` / `facts_total` count what a checkpoint stored |
+| **P2-4** RMMU advanced after a size change during the read | The first stat's size, the bytes read and the last stat's size must agree, and so must mtime, inode and device |
+| **P2-5** an appended monitor reading with the cached timestamp was lost | `get_monitor_delta.sh` starts after the last line **equal** to the cached line (NULs and a trailing CR ignored); only when none is equal (a value an older version cached), after the last line holding the timestamp, as before. The values reach awk through the environment (`-v` rewrites backslashes). An identical repeated line (same time, same value) still reads as one: it carries nothing new |
+| **P3-1** an invalid zone's E event lost (null error) | `rmmu_files.js`: an E event without its own error gets a fixed, sanitised one (`… zone`); `utils/logger/log.js` stores a null error as null instead of throwing |
+| **P3-2** a resumed backfill finished a populated day with `groups_total` 0 | `groups_total` is written with every batch checkpoint, not only at the day's end |
+
+**Checks:**
+- All 35 Philips test files pass; GE migration tests pass. Round-3 mutations: **31 of 31 caught**
+  (`~/philips_mri_evidence/mri2/review3/mutate.js`). The round-2 set: 36 caught, the 6 others are code round 3
+  replaced (each covered by a round-3 mutation).
+- **Local PG14** (`review3/pg/round3_apply.js`, 013's real DDL, a non-superuser writer; round 2's checks all repeat
+  with the same results):
+  - every checkpoint row carries the current generation;
+  - **sweep:** a 12-24 group made visible after the hand-over, ids below the watermark and older than the window, was
+    missed while the cursor was on 12-23 and repaired on the next run (cursor 12-25);
+  - **rollback:** the 7 old job rows restored verbatim after 013 was re-applied: every checkpoint refused as "another
+    schema generation";
+  - **zero output, after a reset:** an all-skip RMMU first batch (watermark 1, 0 facts) and a hand-over above an empty
+    backfilled 07-01 (watermark 4, no captures) both pass preflight; the next RMMU event is inserted and the next
+    extract reads 8 groups.
+
+**Accepted, not changed:** a writer that stalls for more than `SETTLE_MS` mid-file (round 2); a monitor line repeated
+identically; `xmax = 0` as the insert test (kept by a regression test; recheck on a PG upgrade); the half-hour
+daily full replay's cost under the shared lock (on the half-hourly schedule) is measured at MRI-5.
 
 ---
 
