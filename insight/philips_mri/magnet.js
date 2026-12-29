@@ -145,8 +145,12 @@ async function apply_source(conn, L, source, { run_id, started_at = new Date(), 
   const job = await L.read_job(conn, S.job);
   let W = job ? Number(job.watermark_id) : 0;
   const prev_full = (job && job.last_run_stats && job.last_run_stats.full_replay_at) || null;
-  const stats = { source, watermark_before: W, read: 0, facts: 0, inserted: 0, provenance: 0, replayed: 0, replay: "none", full_replay_at: prev_full, skips: new_skips() };
-  const put = async (t, facts) => { const r = await put_facts(t, facts); stats.inserted += r.inserted; stats.provenance += r.provenance; };
+  // facts this source has inserted over all runs (load.js stale_checkpoints, Codex MRI round 3 P2-3): a run whose
+  // rows were all skipped inserts none and claims none
+  const prev_total = Number((job && job.last_run_stats && job.last_run_stats.facts_total) || 0);
+  const stats = { source, watermark_before: W, read: 0, facts: 0, inserted: 0, provenance: 0, replayed: 0, replay: "none", full_replay_at: prev_full,
+    facts_total: prev_total, skips: new_skips() };
+  const put = async (t, facts) => { const r = await put_facts(t, facts); stats.inserted += r.inserted; stats.provenance += r.provenance; stats.facts_total = prev_total + stats.inserted; };
   const full_due = W > 0 && (!prev_full || started_at.getTime() - Date.parse(prev_full) >= FULL_REPLAY_MS);
   const since = replay_since(job);
   if (full_due) {

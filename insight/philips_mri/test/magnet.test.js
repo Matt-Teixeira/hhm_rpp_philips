@@ -91,9 +91,12 @@ test("apply_source: the window replay below the watermark, then id batches, each
   const jobs = [];
   const pend = [];
   const L = { rr_tx: {}, read_job: async () => ({ watermark_id: "100", last_run_status: "ok", last_run_started_at: "2026-12-28T00:00:00Z",
-    last_run_stats: { full_replay_at: "2026-12-28T00:00:00.000Z" } }),
-    write_job: async (c, j) => jobs.push(j.watermark_id) };
+    last_run_stats: { full_replay_at: "2026-12-28T00:00:00.000Z", facts_total: 40 } }),
+    write_job: async (c, j) => { jobs.push(j.watermark_id); totals.push(j.stats.facts_total); } };
+  const totals = [];
   const r = await M.apply_source(t, L, "rmmu_magnet", { run_id: "r", batch: 2, started_at: new Date("2026-12-28T06:00:00Z") });
+  // the cumulative insert count, written with each batch (Codex MRI round 3 P2-3): 40 before, +1 replayed, +2, +2, +1
+  assert.deepStrictEqual(totals, [43, 45, 46, 46]);
   assert.deepStrictEqual(log.filter((x) => x[0] !== "insert").map((x) => x[0] === "replay" ? `replay ${x[1][0]} <= ${x[1][1]}` : `after ${x[1][0]}`),
     ["replay 2026-12-27T00:00:00.000Z <= 100", "after 100", "after 102", "after 104"]);
   assert.deepStrictEqual(jobs, [102, 104, 105, 105]);
@@ -158,4 +161,18 @@ test("the id scan orders by the table's bigint id, not the text output column (f
     assert.match(q, /WHERE src\.id > \$1/);
     assert.doesNotMatch(q, /ORDER BY id\b/);
   }
+});
+
+// Codex MRI round 3 P2-3: an all-skip first batch (event 12 = a value record) inserts nothing and claims nothing
+test("apply_source: rows that are all skipped move the watermark with facts_total 0", async () => {
+  const rows = [rm({ id: "1", event: "12", descr: "LHe1" })];
+  const t = {
+    async any(sql, p) { if (/^insert into/i.test(sql)) throw new Error("nothing to insert"); return rows.filter((r) => Number(r.id) > p[0]).slice(0, p[1]); },
+    async oneOrNone() { return null; }, async none() {}, async tx(mode, fn) { return (typeof mode === "function" ? mode : fn)(t); },
+  };
+  const jobs = [];
+  const L = { rr_tx: {}, read_job: async () => null, write_job: async (c, j) => jobs.push([j.watermark_id, j.stats.facts_total]) };
+  const r = await M.apply_source(t, L, "rmmu_magnet", { run_id: "r", batch: 2 });
+  assert.deepStrictEqual([r.watermark, r.skips.value_record, r.inserted, r.facts_total], [1, 1, 0, 0]);
+  assert.deepStrictEqual(jobs, [[1, 0], [1, 0]]);
 });

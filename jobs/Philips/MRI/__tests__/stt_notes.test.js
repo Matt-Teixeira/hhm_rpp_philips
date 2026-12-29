@@ -102,3 +102,19 @@ test("an error message with a newline and an 'at' line: no injected frame reache
   assert.ok(e && !e.err_msg.includes(MARK), "an injected frame was kept");
   assert.match(e.err_msg, /^Error in stt_parser\n {4}at \//);
 });
+
+test("a well-shaped fictitious node: frame (Codex MRI round 3 P1.2) does not reach the log; real frames do", async () => {
+  txs.length = 0;
+  const word = "probeword"; // nine lowercase letters: a valid-looking node: module name
+  fail_tx = new Error(`boom\n    at node:${word}:1:2\n    at x (node:${word}/sub:3:4)\n`);
+  const S = system([rec("23-JUL-2023", "MMU_pressure", "a")]);
+  await stt(CFG, S);
+  fail_tx = null;
+  const e = S.events.find((x) => x.type === "E");
+  assert.ok(e && !e.err_msg.includes(word), "a fabricated node: frame was kept");
+  const frames = e.err_msg.split("\n").slice(1);
+  assert.ok(frames.length > 0, "no call-site frame");
+  const root = require("path").resolve(__dirname, "../../../..") + "/";
+  for (const f of frames) assert.match(f, /^ {4}at (node:[a-z_/]+|\/[^():\s]+):\d+:\d+$/);
+  assert.ok(frames.some((f) => f.includes(root + "jobs/Philips/MRI/stt.js:")), "the catch site (stt.js) is not among the frames");
+});

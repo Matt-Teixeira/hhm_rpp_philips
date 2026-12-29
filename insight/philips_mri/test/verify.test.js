@@ -106,9 +106,22 @@ test("severity: the SQL gives a severity fact to every rule but the five that ta
 
 test("severity report rows carry ids, capture times and fixed words only; an unreviewed system id is redacted", () => {
   const MARK = "SYNTHETIC_MARKER";
-  const r = V.severity_members([fact(1, "pmr.error", `scu|${MARK}`, "g1", `S ${MARK}`)], []);
+  const G1 = "2026-12-28T10:00:00.000000Z";
+  const r = V.severity_members([fact(1, "pmr.error", `scu|${MARK}`, G1, `S ${MARK}`)], []);
   assert.ok(!JSON.stringify(r).includes(MARK));
-  assert.deepStrictEqual(r.diffs[0], { system_id: "<unreviewed>", g: "g1", source_id: "1", why: "unexpected" });
+  assert.deepStrictEqual(r.diffs[0], { system_id: "<unreviewed>", g: G1, source_id: "1", why: "unexpected" });
+  // Codex MRI round 3 P2-1: 'S|probeword' used to shift its tail into the printed capture time
+  const p = V.severity_members([fact(2, "pmr.error", "scu|other", G1, "S|probeword")], []);
+  assert.ok(!JSON.stringify(p).includes("probeword"));
+  assert.deepStrictEqual(p.diffs[0], { system_id: "<unreviewed>", g: G1, source_id: "2", why: "unexpected" });
+  const q = V.severity_members([fact(3, "pmr.error", "scu|other", "not a time", "SME00001")], []);
+  assert.deepStrictEqual(q.diffs[0], { system_id: "SME00001", g: "<unreviewed>", source_id: "3", why: "unexpected" });
+  // PROBEWORD in an extra scan cell, and the dry run's per-metric summary of a shifted key
+  const sc = V.compare(new Map([["PROBEWORD|2026-12-28|pmr.scan|started", cell(1)]]), new Map());
+  assert.ok(!JSON.stringify(sc).includes("PROBEWORD"));
+  const by = require("../cli").by_metric(new Map([["S|probeword|2026-12-28|pmr.scan|started", cell(2)], ["SME00001|2026-12-28|pmr.scan|started", cell(1)]]));
+  assert.ok(!JSON.stringify(by).includes("probeword"));
+  assert.deepStrictEqual(by, { "<unreviewed>": 2, "pmr.scan": 1 });
   const c = V.compare(new Map([[`S|2026-12-28|pmr.hw|${MARK}`, cell(1)], [`S|2026-12-28|pmr.${MARK}|x`, cell(1)]]), new Map());
   assert.ok(c.diffs.length === 2 && !JSON.stringify(c).includes(MARK));
 });

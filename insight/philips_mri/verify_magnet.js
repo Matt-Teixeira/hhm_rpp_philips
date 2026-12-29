@@ -39,11 +39,12 @@ const stored = async (c, source) => to_map(await c.any(STORED_SQL, [source]));
 
 // A difference's key as printed (Codex MRI round 2 P2-7): a stored dim or system id outside the reviewed lists is
 // redacted (the event names here, the STT keys), so a broken writer's text never reaches the report.
+const { safe_system } = require("./vocab"); // the one reviewed system-id rule (Codex MRI round 3 P2-1)
 const EVENT_NAMES = new Set(EVENTS.map(([, n]) => n));
 function safe_key(k) {
   const [sys, day, dim, value] = String(k).split("|");
   const ok_dim = EVENT_NAMES.has(dim) || dim === "other" || STT_KEYS.has(dim);
-  return [/^[A-Z0-9_]{1,24}$/.test(sys) ? sys : "<unreviewed>", /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "<unreviewed>",
+  return [safe_system(sys), /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "<unreviewed>",
     ok_dim ? dim : "<unreviewed>", /^(|0|1)$/.test(value) ? value : "<unreviewed>"].join("|");
 }
 

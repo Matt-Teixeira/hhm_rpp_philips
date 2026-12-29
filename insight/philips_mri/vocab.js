@@ -11,7 +11,10 @@ const { RMMU_EVENTS } = require("./magnet");
 
 const UNREVIEWED = "<unreviewed>";
 const RMMU_NAMES = new Set(Object.values(RMMU_EVENTS));
-const SYSTEM_ID = /^[A-Z0-9_]{1,24}$/;
+// An internal system id is SME and five digits (all 23 Philips MRI systems; Codex MRI round 3 P2-1: an uppercase word
+// is not an id). Digits carry no text, so such an id is printed; any other value is UNREVIEWED.
+const SYSTEM_ID = /^SME\d{5}$/;
+const CAPTURE_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
 
 // metric, dim -> inside the closed vocabulary?
 function dim_ok(metric, dim) {
@@ -34,6 +37,9 @@ function dim_ok(metric, dim) {
 const metric_ok = (m) => typeof m === "string" && (SEVERITY.has(m) || m === "pmr.trace" || m === "pmr.magnet_event" || m === "pmr.magnet_selftest" || !!DIMS[m]);
 const safe_system = (s) => (typeof s === "string" && SYSTEM_ID.test(s) ? s : UNREVIEWED);
 const safe_metric = (m) => (metric_ok(m) ? m : UNREVIEWED);
+// a capture time (ISO UTC, as the checks format it) and a source row id (digits)
+const safe_capture = (g) => (typeof g === "string" && CAPTURE_TS.test(g) ? g : UNREVIEWED);
+const safe_source_id = (id) => (/^\d{1,19}$/.test(String(id)) ? String(id) : UNREVIEWED);
 const safe_dim = (metric, dim) => (metric_ok(metric) && dim_ok(metric, dim) ? dim : UNREVIEWED);
 // a severity subsystem (the part before '|')
 const safe_sub = (sub) => (sub === "other" || SUBSYSTEMS.has(sub) ? sub : UNREVIEWED);
@@ -63,4 +69,4 @@ function redact_cell_key(k) {
   return [safe_system(p[0]), /^\d{4}-\d{2}-\d{2}$/.test(p[1]) ? p[1] : UNREVIEWED, safe_metric(p[2]), safe_dim(p[2], dim)].join("|");
 }
 
-module.exports = { UNREVIEWED, dim_ok, metric_ok, safe_system, safe_metric, safe_dim, safe_sub, safe_label, redact_row, redact_cell_key, RMMU_NAMES };
+module.exports = { UNREVIEWED, SYSTEM_ID, dim_ok, metric_ok, safe_system, safe_metric, safe_capture, safe_source_id, safe_dim, safe_sub, safe_label, redact_row, redact_cell_key, RMMU_NAMES };

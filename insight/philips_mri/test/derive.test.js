@@ -161,9 +161,21 @@ test("build_families refuses a severity dim outside the allow-lists (its text no
 test("verify_magnet report keys: an unreviewed dim or system id is redacted", () => {
   const VM = require("../verify_magnet");
   const MARK = "SYNTHETIC_MARKER_TEXT";
-  const r = VM.compare(new Map([[`S1|2026-12-01|${MARK}|1`, 1], [`S1 ${MARK}|2026-12-01|FLD_ON|`, 1]]), new Map([["S1|2026-12-01|MMU_pressure|0", 1]]));
+  const r = VM.compare(new Map([[`SME00001|2026-12-01|${MARK}|1`, 1], [`S1 ${MARK}|2026-12-01|FLD_ON|`, 1]]), new Map([["SME00001|2026-12-01|MMU_pressure|0", 1]]));
   assert.ok(r.diffs.length === 3 && !JSON.stringify(r).includes(MARK));
-  assert.strictEqual(r.diffs.find((d) => d.key.startsWith("S1|2026-12-01|MMU")).key, "S1|2026-12-01|MMU_pressure|0");
+  assert.strictEqual(r.diffs.find((d) => d.key.startsWith("SME00001|2026-12-01|MMU")).key, "SME00001|2026-12-01|MMU_pressure|0");
+});
+
+// Codex MRI round 3 P2-1: an uppercase word is not a system id; the three reports share vocab.js's rule
+test("PROBEWORD as a system id is redacted in a self-test cell and a daily row; SME00001 is printed", () => {
+  const VM = require("../verify_magnet");
+  const r = VM.compare(new Map([["PROBEWORD|2026-12-01|MMU_pressure|0", 1]]), new Map());
+  assert.ok(!JSON.stringify(r).includes("PROBEWORD"));
+  assert.strictEqual(r.diffs[0].key, "<unreviewed>|2026-12-01|MMU_pressure|0");
+  const row = (sys) => ({ system_id: sys, local_day: "2026-12-01", metric_key: "pmr.scan", dim: "started", n: "1" });
+  const d = VD.same_rows([row("PROBEWORD"), row("SME00001")], []);
+  assert.ok(!JSON.stringify(d).includes("PROBEWORD"));
+  assert.deepStrictEqual(d.sample.map((x) => x.row.system_id).sort(), ["<unreviewed>", "SME00001"]);
 });
 
 // Codex MRI round 2 P3-4

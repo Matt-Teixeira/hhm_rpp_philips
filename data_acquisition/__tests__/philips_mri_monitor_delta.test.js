@@ -13,7 +13,8 @@ function stub(rel, exports) {
   require.cache[id] = { id, filename: id, loaded: true, exports };
 }
 const logs = [];
-stub("redis/philips_monitoring.js", { getRedisLine: async () => null, updateRedisLine: async () => {} });
+let redis_get = async () => null;
+stub("redis/philips_monitoring.js", { getRedisLine: async (...a) => redis_get(...a), updateRedisLine: async () => {} });
 stub("utils/logger/log.js", [async (type, run_log, fn, tag, note) => logs.push({ type, note: JSON.parse(JSON.stringify(note)) })]);
 stub("read/exec-file_last_mod.js", async () => "2026-12-28T00:00:00Z");
 
@@ -64,4 +65,50 @@ test("Monitor: a missing anchor reads the whole file (NULs removed) with a W not
     assert.strictEqual(await m.get_monitor_delta(path.join(dir, "missing.dat"), `2026-12-01${T}00:00:00`), undefined);
     assert.strictEqual(await m.get_monitor_delta(f, `2026-12-09${T}21:21:00`), null, "found at the end: nothing new");
   } finally { console.log = log; }
+});
+
+// Codex MRI round 3 P2.5: the cached LINE is matched, not only its timestamp
+const delta3 = (anchor, file, full) => exec_monitor_delta("job", SCRIPT, [anchor, file, full]);
+
+test("a reading appended with the cached timestamp but another value is kept (whole-line match)", async () => {
+  const f = write("same_t.dat", [L("21:20:00", 0), L("21:21:00", 1), L("21:21:00", 2), L("21:21:01", 3)]);
+  assert.deepStrictEqual(await delta3(`2026-12-09${T}21:21:00`, f, L("21:21:00", 1)),
+    { found: true, data: [L("21:21:00", 2), L("21:21:01", 3)].join("\n") + "\n" });
+  // the old timestamp-only lookup lost the reading of 2
+  assert.deepStrictEqual(await delta(`2026-12-09${T}21:21:00`, f), { found: true, data: L("21:21:01", 3) + "\n" });
+});
+
+test("whole-line match ignores a trailing CR and NULs in the file", async () => {
+  const p = path.join(dir, "crlf.dat");
+  fs.writeFileSync(p, [L("21:20:00", 1), `2026-12-09${T}21:2\u00001:00${T}0${T}1`, L("21:21:00", 2), L("21:22:00", 3)].join("\r\n") + "\r\n");
+  const got = await delta3(`2026-12-09${T}21:21:00`, p, L("21:21:00", 1));
+  assert.strictEqual(got.found, true);
+  assert.deepStrictEqual(got.data.split("\r\n").filter(Boolean), [L("21:21:00", 2), L("21:22:00", 3)]);
+});
+
+test("a cached line not in the file (an older version's value) falls back to the timestamp; neither: not found", async () => {
+  const f = write("old.dat", [L("21:20:00", 1), L("21:21:00", 2), L("21:22:00", 3)]);
+  assert.deepStrictEqual(await delta3(`2026-12-09${T}21:21:00`, f, `${L("21:21:00", 2)} trailing`), { found: true, data: L("21:22:00", 3) + "\n" });
+  assert.deepStrictEqual(await delta3(`2026-12-01${T}00:00:00`, f, L("23:00:00", 9)), { found: false });
+});
+
+test("a backslash in the cached line is compared as it is (values go through the environment, not awk -v)", async () => {
+  const odd = `2026-12-09${T}21:21:00${T}0${T}a\\tb`;
+  const f = write("bs.dat", [L("21:20:00", 1), odd, `2026-12-09${T}21:21:00${T}0${T}a${T}b`, L("21:22:00", 3)]);
+  assert.deepStrictEqual(await delta3(`2026-12-09${T}21:21:00`, f, odd),
+    { found: true, data: [`2026-12-09${T}21:21:00${T}0${T}a${T}b`, L("21:22:00", 3)].join("\n") + "\n" });
+});
+
+test("Monitor: get_redis_line(file, true) -> { anchor, line }; the delta passes the line; a failed cache read is undefined", async () => {
+  const m = new Monitor("job", { id: "SME00000" }, "run");
+  m.exec_monitor_delta_path = SCRIPT;
+  const f = write("m3.dat", [L("21:21:00", 1), L("21:21:00", 2)]);
+  try {
+    redis_get = async () => L("21:21:00", 1) + "\r";
+    const c = await m.get_redis_line({ file_name: "m3.dat" }, true);
+    assert.deepStrictEqual(c, { anchor: `2026-12-09${T}21:21:00`, line: L("21:21:00", 1) });
+    assert.strictEqual(await m.get_monitor_delta(f, c.anchor, c.line), L("21:21:00", 2) + "\n");
+    redis_get = async () => undefined;
+    assert.strictEqual(await m.get_redis_line({ file_name: "m3.dat" }, true), undefined);
+  } finally { redis_get = async () => null; }
 });

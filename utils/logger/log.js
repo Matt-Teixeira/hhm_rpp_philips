@@ -52,7 +52,7 @@ const addLogEvent = async (type, run_log, func, tag, note, err) => {
 
    // CONDITIONALLY APPEND ERROR OBJECT'S STACK IF IT EXISTS
    if (type === enums.type.E) {
-      log_event['err_msg'] = err.stack ? err.stack : err;
+      log_event['err_msg'] = err && err.stack ? err.stack : err; // a null err is stored as null, never a TypeError
 
       // CONSOLE LOG ERROR TO DEV
       if (process.env.LOGGER === 'dev') {

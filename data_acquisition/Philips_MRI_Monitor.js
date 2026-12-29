@@ -71,7 +71,10 @@ class PHILIPS_MRI_MONITORING {
     }
   }
 
-  async get_redis_line(file) {
+  // -> the anchor (the device time in the cached line), or with with_line { anchor, line } (line: the cached line
+  // without NULs or a trailing CR, which get_monitor_delta matches whole: Codex MRI round 3 P2.5); null: nothing
+  // cached (read the whole file); undefined: the cache could not be read (skip the file, the pointer stays).
+  async get_redis_line(file, with_line = false) {
     let note = {
       job_id: this.job_id,
       sme: this.sme,
@@ -90,6 +93,7 @@ class PHILIPS_MRI_MONITORING {
     let last_line = strip_nul(
       await getRedisLine(this.sme, file.file_name, this.run_log)
     );
+    if (last_line === undefined) return undefined;
 
     // The cached line is a device line: notes carry whether it exists, never its text (Codex MRI round 2 P1.4).
     note.has_line = !!last_line;
@@ -125,7 +129,7 @@ class PHILIPS_MRI_MONITORING {
       return null;
     }
 
-    return matched_last_line[0];
+    return with_line ? { anchor: matched_last_line[0], line: last_line.replace(/\r$/, "") } : matched_last_line[0];
   }
 
   async update_redis_monitor_line(file_name, line) {
@@ -159,7 +163,7 @@ class PHILIPS_MRI_MONITORING {
     }
   }
 
-  async get_monitor_delta(complete_file_path, last_line) {
+  async get_monitor_delta(complete_file_path, last_line, full_line = null) {
     let note = {
       job_id: this.job_id,
       sme: this.sme,
@@ -179,7 +183,7 @@ class PHILIPS_MRI_MONITORING {
       const delta = await exec_monitor_delta(
         this.job_id,
         this.exec_monitor_delta_path,
-        [last_line, complete_file_path]
+        full_line ? [last_line, complete_file_path, full_line] : [last_line, complete_file_path]
       );
 
       // The cached anchor is not in the file (Codex MRI-1-2 P2.10). It used to look like "no new data", and the caller

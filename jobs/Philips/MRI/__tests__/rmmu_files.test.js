@@ -17,7 +17,9 @@ function stub(rel, exports) {
 }
 const MARK = "SYNTHETIC_MARKER_VALUE";
 const inserts = [];
-const fail = { insert: null, read: null, map: null, date: null, cache: null, grow: null }; // file names whose step fails (grow: appended to while read)
+const fail = { insert: null, read: null, map: null, date: null, cache: null, grow: null, empty: null, swap: null };
+// file names whose step fails. grow: appended to while read. empty: truncated to 0 bytes before the read, mtime kept
+// (Codex MRI round 3 P2.4). swap: replaced by another file of the same size and mtime before the read (a new inode).
 let current_file = null;
 stub("utils/db/pg-pool.js", { any: async (q) => {
   if (current_file === fail.insert) throw Object.assign(new Error(`invalid input syntax for type integer: "${MARK}"`), { code: "22P02" });
@@ -72,6 +74,12 @@ async function run(fn, S) {
   fs.promises.readFile = async (p, ...a) => {
     current_file = path.basename(String(p));
     if (current_file === fail.read) throw Object.assign(new Error(`EIO: i/o error, read ${MARK}`), { code: "EIO" });
+    if (current_file === fail.empty || current_file === fail.swap) {
+      const st = fs.statSync(String(p));
+      if (current_file === fail.empty) fs.truncateSync(String(p), 0);
+      else { const t = String(p) + ".new"; fs.writeFileSync(t, Buffer.alloc(st.size, 0x20)); fs.renameSync(t, String(p)); }
+      fs.utimesSync(String(p), st.atime, st.mtime);
+    }
     const out = await read(p, ...a);
     if (current_file === fail.grow) fs.appendFileSync(String(p), mrec(9));
     return out;
@@ -138,6 +146,39 @@ test("an invalid time zone: nothing read, nothing rejected, the cache does not m
   assert.ok(S.events.some((e) => e.type === "E" && /time zone/.test(e.note.message)));
   assert.ok(!notes(S).some((n) => n.reason));
 });
+
+test("an invalid zone's E event carries a fixed, sanitised error, and the real logger stores it (Codex MRI round 3 P3.1)", async () => {
+  reset();
+  const dir = files([["a.txt", HEADER + mrec(1)]]);
+  const S = system(dir, "magnet", ["a.txt"]);
+  S.sysConfigData.time_zone_id = "Not/A_Zone";
+  const [addLogEvent] = require(path.join(root, "utils/logger/log"));
+  const run_log = { run_id: "r", log_events: [] };
+  Object.assign(S, require(path.join(root, "utils/logger/enums")).type); // the real I / W / E values
+  S.addLogEvent = (type, rl, fn, tag, note, err) => addLogEvent(type, run_log, fn, tag, note, err);
+  await run(magnet, S);
+  const e = run_log.log_events.find((x) => x.type === require(path.join(root, "utils/logger/enums")).type.E);
+  assert.ok(e && /time zone/.test(e.note.message), "the zone event was lost");
+  assert.match(e.err_msg, /^Error in phil_mri_rmmu_magnet zone\n {4}at \//);
+  assert.ok(!run_log.log_events.some((x) => x.note.message === "RMMU capture failed"));
+  // the logger itself: a null err on an E event is stored as null, not a TypeError
+  const rl2 = { run_id: "r", log_events: [] };
+  await addLogEvent(require(path.join(root, "utils/logger/enums")).type.E, rl2, "f", "cat", {}, null);
+  assert.strictEqual(rl2.log_events[0].err_msg, null);
+});
+
+for (const [how, msg] of [["empty", "truncated to 0 bytes, mtime kept"], ["swap", "replaced by a same-size, same-mtime file"]]) {
+  test(`a file ${msg} between the first stat and the read waits; the cache does not move (Codex MRI round 3 P2.4)`, async () => {
+    reset();
+    const dir = files([["a.txt", HEADER + mrec(1)], ["b.txt", HEADER + mrec(2)]]);
+    const S = system(dir, "magnet", ["a.txt", "b.txt"]);
+    fail[how] = "b.txt";
+    await run(magnet, S);
+    assert.deepStrictEqual([inserts.map((x) => x.file), S.cache], [["a.txt"], ["a.txt"]]);
+    assert.ok(notes(S).some((n) => n.file === "b.txt" && /changed while read/.test(n.message)));
+    assert.ok(!notes(S).some((n) => n.reason), "the replaced file was rejected (and the cache moved past it)");
+  });
+}
 
 test("a file changed in the last SETTLE_MS waits, and so do later names; earlier files are stored", async () => {
   reset();

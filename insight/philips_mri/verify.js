@@ -20,7 +20,7 @@
 // only: what a difference prints, never what is compared).
 // Output: counts, system ids, metric keys, closed dims, capture times and source ids only.
 const SUBSYSTEMS = require("./allow_subsystems");
-const { redact_cell_key, safe_system } = require("./vocab");
+const { redact_cell_key, safe_system, safe_capture, safe_source_id } = require("./vocab");
 
 const HISTORY_START = "2026-07-01"; // migration 013's first facts partition
 const PART_END = "2029-01-01";      // the end of 013's partitions
@@ -165,12 +165,14 @@ function severity_members(facts, want, limit = 30) {
   const got = new Map();
   for (const f of facts) {
     if (!isSev(f.metric_key)) continue;
-    const k = `${f.system_id}|${f.source_capture_datetime}|${f.source_id}`;
+    // tuple keys (Codex MRI round 3 P2-1): a '|' inside a stored system id used to shift the fields of a split key,
+    // so its tail was printed as the capture time
+    const k = JSON.stringify([f.system_id, f.source_capture_datetime, String(f.source_id)]);
     const v = `${f.metric_key}|${String(f.dim).split("|", 1)[0]}|${String(f.host_local).slice(0, 10)}`;
     const x = got.get(k);
     if (x) x.n++; else got.set(k, { n: 1, v });
   }
-  const w = new Map(want.map((r) => [`${r.system_id}|${r.g}|${r.source_id}`, `${r.metric}|${r.sub}|${r.day}`]));
+  const w = new Map(want.map((r) => [JSON.stringify([r.system_id, r.g, String(r.source_id)]), `${r.metric}|${r.sub}|${r.day}`]));
   const diffs = [];
   let n_diffs = 0;
   const keys = [...new Set([...got.keys(), ...w.keys()])].sort();
@@ -179,7 +181,7 @@ function severity_members(facts, want, limit = 30) {
     const why = !a ? "missing" : b === undefined ? "unexpected" : a.n > 1 ? "two or more" : a.v !== b ? "differs" : null;
     if (!why) continue;
     n_diffs++;
-    if (diffs.length < limit) { const [system_id, g, source_id] = k.split("|"); diffs.push({ system_id: safe_system(system_id), g, source_id, why }); }
+    if (diffs.length < limit) { const [system_id, g, source_id] = JSON.parse(k); diffs.push({ system_id: safe_system(system_id), g: safe_capture(g), source_id: safe_source_id(source_id), why }); }
   }
   return { compared: keys.length, n_diffs, diffs };
 }
@@ -198,7 +200,7 @@ async function stored(c, { from, to, system = null }) {
   const g = await c.one(`SELECT count(*)::int AS n FROM insight.philips_mri_captures
     WHERE capture_datetime >= $1::timestamptz AND capture_datetime < $2::timestamptz AND ($3::text IS NULL OR system_id = $3)`, p);
   const sv = await c.one(SEV_STORED_SQL, [from, to, system, [...SUBSYSTEMS]]);
-  const sample = (sv.sample || []).map((d) => ({ system_id: safe_system(d.system_id), g: d.g, source_id: d.source_id, why: d.why }));
+  const sample = (sv.sample || []).map((d) => ({ system_id: safe_system(d.system_id), g: safe_capture(d.g), source_id: safe_source_id(d.source_id), why: d.why }));
   return { cells, groups: g.n, severity: { compared: Number(sv.compared), n_diffs: Number(sv.n_diffs), diffs: sample } };
 }
 

@@ -67,15 +67,23 @@ async function phil_mri_monitor(System, directory) {
       // Remove .dat from file. EX: "monitor_magnet_quench.dat"
       const fileName = file.file_name.split(".")[0];
 
-      const last_line = await System.get_redis_line(file);
+      const cached = await System.get_redis_line(file, true);
 
-      // last_line will be null if redis cache non-existent i.e., new system. Pull all data.
-      if (last_line === null) {
+      // The cache could not be read: skip the file (reading it whole would store every line again).
+      if (cached === undefined) {
+        note.message = "Cache could not be read; the file is skipped";
+        await addLogEvent(W, System.run_log, "phil_mri_monitor", det, note, null);
+        continue;
+      }
+
+      // null if redis cache non-existent i.e., new system. Pull all data.
+      if (cached === null) {
         file_data = await System.get_all_monitor_data(complete_file_path);
       } else {
         file_data = await System.get_monitor_delta(
           complete_file_path,
-          last_line
+          cached.anchor,
+          cached.line
         );
 
         // null: the cached anchor was found and nothing follows it (a missing anchor reads the whole file, and a

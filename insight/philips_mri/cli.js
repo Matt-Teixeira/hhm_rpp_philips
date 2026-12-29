@@ -122,6 +122,15 @@ function args(argv, now = new Date()) {
 
 const ro_tx = (pgp) => ({ mode: new pgp.txMode.TransactionMode({ tiLevel: pgp.txMode.isolationLevel.repeatableRead, readOnly: true }) });
 
+// cells 'system|day|metric|dim' -> { metric: n }. The metric by position is only a guess when a system id holds '|',
+// so it is printed redacted (Codex MRI round 3 P2-1).
+function by_metric(cells) {
+  const { safe_metric } = require("./vocab");
+  const by = {};
+  for (const [k, v] of cells) { const m = safe_metric(String(k).split("|")[2]); by[m] = (by[m] || 0) + v.n; }
+  return by;
+}
+
 async function dry_run(db, pgp, { from, to, system = null, log = () => {} }) {
   const { run_dry } = require("./load");
   const V = require("./verify");
@@ -130,8 +139,7 @@ async function dry_run(db, pgp, { from, to, system = null, log = () => {} }) {
     const r = await run_dry(c, { from, to, system, log });
     const t1 = Date.now();
     const want = await V.expected(c, { from, to, system, members: true });
-    const by = {};
-    for (const [k, v] of r.cells) { const m = k.split("|")[2]; by[m] = (by[m] || 0) + v.n; }
+    const by = by_metric(r.cells);
     return { range: { from, to, system }, groups: r.plan.groups, batches: r.plan.batches, ms: { extract: t1 - t0, sql: Date.now() - t1 }, stats: r.stats,
       by_metric: by, ...report(V, r.cells, V.dry_severity(r.groups, want.members), r.groups.length, want) };
   });
@@ -259,4 +267,4 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
-module.exports = { args, dry_run, verify, main, report, utc, magnet_check, magnet_clean };
+module.exports = { args, dry_run, verify, main, report, utc, magnet_check, magnet_clean, by_metric };

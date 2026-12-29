@@ -71,7 +71,10 @@ async function run_rmmu(System, kind) {
   const capture_datetime = dt_now();
   const parsers = System.file_config.parsers;
   const base = () => ({ job_id: System.job_id, sme: System.sme });
-  const log = (type, tag, note, err = null) => System.addLogEvent(type, System.run_log, K.fn, tag, note, err);
+  // an E event always carries an error: the logger reads err.stack (Codex MRI round 3 P3.1: a null one threw there,
+  // and the zone's own event was lost). A fixed, sanitised one when the event has no error of its own.
+  const log = (type, tag, note, err = null) =>
+    System.addLogEvent(type, System.run_log, K.fn, tag, note, err || (type === System.E ? safe_error(null, `${K.fn} ${note.check || "check"}`) : null));
 
   try {
     await log(System.I, System.cal, { ...base(), dir: K.dir });
@@ -86,14 +89,14 @@ async function run_rmmu(System, kind) {
     // the zone generateDateTime uses (it defaults a missing one to America/New_York)
     const zone = System.sysConfigData.time_zone_id || "America/New_York";
     if (!IANAZone.isValidZone(zone)) {
-      await log(System.E, System.cat, { ...base(), message: "The system's time zone is not a valid IANA zone; nothing read this capture" });
+      await log(System.E, System.cat, { ...base(), check: "zone", message: "The system's time zone is not a valid IANA zone; nothing read this capture" });
       return;
     }
 
     await System.get_last_file_parsed(K.cache);
     if (System.last_file_parsed === undefined) {
       // the Redis read failed (logged by the helper): reading from the start would replay every file
-      await log(System.E, System.cat, { ...base(), message: "Cached file name could not be read; nothing read this capture" });
+      await log(System.E, System.cat, { ...base(), check: "cache_read", message: "Cached file name could not be read; nothing read this capture" });
       return;
     }
     const sel = files_after(System.files_in_dir, System.last_file_parsed);
@@ -115,7 +118,10 @@ async function run_rmmu(System, kind) {
         step = "read";
         const buf = await fsp.readFile(file_path);
         const after = await fsp.stat(file_path);
-        if (after.size !== buf.length || after.mtimeMs !== before.mtimeMs) {
+        // the same file, unchanged, from the first stat to the end of the read (Codex MRI round 3 P2.4: the final size
+        // was compared with the bytes read only, so a file replaced by an empty one with the same mtime passed)
+        if (before.size !== buf.length || after.size !== buf.length || after.mtimeMs !== before.mtimeMs ||
+            after.ino !== before.ino || after.dev !== before.dev) {
           await log(System.I, System.det, { ...base(), file, message: "File changed while read; it and later files wait for the next capture" });
           done.waiting = todo.length - done.stored - done.rejected;
           break;

@@ -54,10 +54,11 @@ const TOTALS_SQL = `
   FROM unnest($1::text[], $2::timestamptz[]) AS k(system_id, g)
   LEFT JOIN ${SRC} e ON e.system_id = k.system_id AND e.capture_datetime = k.g
   GROUP BY k.system_id, k.g`;
-// Reconcile (§9.2): the groups captured since $1.
+// Reconcile (§9.2): the groups captured in [$1, $3) ($3 NULL: no upper bound).
 const RECENT_GROUPS_SQL = `
   SELECT system_id, ${G("capture_datetime")} AS g, count(*)::int AS n, max(id)::text AS max_id, min(id)::text AS min_id
-  FROM ${SRC} WHERE capture_datetime >= $1::timestamptz AND ($2::text IS NULL OR system_id = $2)
+  FROM ${SRC} WHERE capture_datetime >= $1::timestamptz AND ($3::timestamptz IS NULL OR capture_datetime < $3::timestamptz)
+    AND ($2::text IS NULL OR system_id = $2)
   GROUP BY system_id, capture_datetime`;
 const AGG_SQL = `
   SELECT CASE WHEN host_date IS NULL OR host_time IS NULL THEN NULL ELSE host_date::text END AS day,
@@ -212,12 +213,6 @@ async function preflight(c, { mode, sources = [SRC] }) {
     if (v.v < MIN_SCHEMA_VERSION) throw new Error(`insight schema version ${v.v} < ${MIN_SCHEMA_VERSION}: apply migration 013 first`);
     if (!who.has_013) throw new Error(`refusing: schema version ${v.v} but insight.philips_mri_facts is missing`);
     out.schema_version = v.v;
-    // a watermark with no captures row: 013 was rolled back and re-applied under an old job_state (Codex P3-3)
-    const st = await c.one(`SELECT (SELECT watermark_id FROM insight.job_state WHERE job_name = $1)::text AS w,
-                                   EXISTS (SELECT 1 FROM insight.philips_mri_captures) AS any_capture`, [JOB]);
-    if (st.w !== null && Number(st.w) > 0 && !st.any_capture) {
-      throw new Error(`refusing: job_state ${JOB} has watermark ${st.w} but philips_mri_captures is empty (013 rolled back?): reset the job row first (plan §9.2)`);
-    }
     const stale = await stale_checkpoints(c);
     if (stale.length) throw new Error(`refusing: ${stale.join("; ")} (013 rolled back and re-applied?): delete every philips_mri_* job_state row, then start again from the backfill (plan §9.7)`);
   }
@@ -229,29 +224,35 @@ async function preflight(c, { mode, sources = [SRC] }) {
   return out;
 }
 
-// Every checkpoint against the rows it vouches for (Codex MRI round 2 P2-3): after 013 is rolled back and re-applied
-// the tables are empty but job_state keeps its rows, so a backfill would skip the days it lists as done, and a magnet
-// run would read only above its watermark. Any writer refuses until the philips_mri_* job rows are deleted (013.down
-// now deletes them). -> [reasons] (empty: consistent)
+// Every checkpoint against the schema it was written under and the rows it says it stored (Codex MRI round 2 P2-3,
+// round 3 P2-3 / P3-2). After 013 is rolled back and re-applied the tables are empty but job_state can keep its rows
+// (013.down deletes them; a restore can bring them back), so a backfill would skip the days it lists as done, and a
+// magnet run would read only above its watermark.
+//   generation  write_job stamps last_run_stats.gen = the OIDs of 013's tables (GEN_SQL). Re-applying 013 creates
+//               them under new OIDs, so an older checkpoint row has another generation (or none): refused.
+//   stored      within one generation (a table emptied by hand keeps its OID): a checkpoint that stored capture
+//               groups (groups_total, cumulative, persisted in the same transaction as the rows) needs captures; a
+//               magnet checkpoint that inserted facts (facts_total) needs facts of its source. A checkpoint that
+//               legitimately stored nothing (all rows skipped, empty days, the hand-over's watermark) claims nothing,
+//               so it is not refused: the round-2 test (a positive watermark with empty tables) refused those.
+// The derive row (pending days: a request to recompute, never a reason to skip a source row) and the manual
+// reconcile row (never a checkpoint) are not checked. -> [reasons] (empty: consistent)
+const CHECKPOINT_JOBS = () => [JOB, BACKFILL_JOB, RECONCILE_JOB, "philips_mri_rmmu_magnet", "philips_mri_stt_magnet"];
 async function stale_checkpoints(c) {
-  const r = await c.one(`SELECT
-      (SELECT watermark_id FROM insight.job_state WHERE job_name = $1)::text AS extract_w,
-      (SELECT last_run_stats ->> 'done_through' FROM insight.job_state WHERE job_name = $2) AS backfill_done,
-      (SELECT coalesce(last_run_stats ->> 'groups_total', '0') FROM insight.job_state WHERE job_name = $2) AS backfill_groups,
-      (SELECT watermark_id FROM insight.job_state WHERE job_name = 'philips_mri_rmmu_magnet')::text AS rmmu_w,
-      (SELECT watermark_id FROM insight.job_state WHERE job_name = 'philips_mri_stt_magnet')::text AS stt_w,
-      (SELECT last_run_status FROM insight.job_state WHERE job_name = $3) AS reconcile_status,
+  const r = await c.one(`SELECT ${GEN_SQL} AS gen,
       EXISTS (SELECT 1 FROM insight.philips_mri_captures) AS any_capture,
       EXISTS (SELECT 1 FROM insight.philips_mri_magnet_facts WHERE source = 'rmmu_magnet') AS any_rmmu,
-      EXISTS (SELECT 1 FROM insight.philips_mri_magnet_facts WHERE source = 'stt_magnet') AS any_stt`, [JOB, BACKFILL_JOB, RECONCILE_JOB]);
+      EXISTS (SELECT 1 FROM insight.philips_mri_magnet_facts WHERE source = 'stt_magnet') AS any_stt`);
+  const rows = await c.any(`SELECT job_name, last_run_stats ->> 'gen' AS gen,
+      coalesce(last_run_stats ->> 'groups_total', '0') AS groups_total, coalesce(last_run_stats ->> 'facts_total', '0') AS facts_total
+    FROM insight.job_state WHERE job_name = ANY($1) ORDER BY job_name`, [CHECKPOINT_JOBS()]);
   const out = [];
-  if (!r.any_capture) {
-    if (r.extract_w !== null && Number(r.extract_w) > 0) out.push(`${JOB} has watermark ${r.extract_w} but no captures`);
-    if (r.backfill_done && Number(r.backfill_groups) > 0) out.push(`${BACKFILL_JOB} read ${r.backfill_groups} capture groups through ${r.backfill_done} but there are no captures`);
-    if (r.reconcile_status === "ok") out.push(`${RECONCILE_JOB} has a checkpoint but there are no captures`);
+  const facts_of = { philips_mri_rmmu_magnet: r.any_rmmu, philips_mri_stt_magnet: r.any_stt };
+  for (const j of rows) {
+    if (j.gen !== r.gen) out.push(`${j.job_name} was written under ${j.gen ? "another" : "no"} schema generation`);
+    else if (Number(j.groups_total) > 0 && !r.any_capture) out.push(`${j.job_name} stored ${j.groups_total} capture groups but there are no captures`);
+    else if (j.job_name in facts_of && Number(j.facts_total) > 0 && !facts_of[j.job_name]) out.push(`${j.job_name} inserted ${j.facts_total} facts but there are none`);
   }
-  if (!r.any_rmmu && r.rmmu_w !== null && Number(r.rmmu_w) > 0) out.push(`philips_mri_rmmu_magnet has watermark ${r.rmmu_w} but no RMMU facts`);
-  if (!r.any_stt && r.stt_w !== null && Number(r.stt_w) > 0) out.push(`philips_mri_stt_magnet has watermark ${r.stt_w} but no self-test facts`);
   return out;
 }
 
@@ -259,9 +260,13 @@ async function read_job(c, job = JOB) {
   return c.oneOrNone("SELECT watermark_id::text AS watermark_id, last_run_stats, last_run_started_at, last_run_status FROM insight.job_state WHERE job_name = $1", [job]);
 }
 
+// The schema generation (Codex MRI round 3 P2-3): 013's tables by OID, stamped on every checkpoint write.
+const GEN_TABLES = ["philips_mri_facts", "philips_mri_tallies", "philips_mri_captures", "philips_mri_magnet_facts"];
+const GEN_SQL = `concat_ws('.', ${GEN_TABLES.map((t) => `to_regclass('insight.${t}')::oid`).join(", ")})`;
+
 async function write_job(c, { watermark_id, run_id, started_at, status, stats, job = JOB }) {
   await c.none(`INSERT INTO insight.job_state (job_name, watermark_id, last_run_id, last_run_started_at, last_run_finished_at, last_run_status, last_run_stats, updated_at)
-                VALUES ($1, $2, $3, $4, now(), $5, $6::jsonb, now())
+                VALUES ($1, $2, $3, $4, now(), $5, $6::jsonb || jsonb_build_object('gen', ${GEN_SQL}), now())
                 ON CONFLICT (job_name) DO UPDATE SET watermark_id = EXCLUDED.watermark_id, last_run_id = EXCLUDED.last_run_id,
                   last_run_started_at = EXCLUDED.last_run_started_at, last_run_finished_at = now(), last_run_status = EXCLUDED.last_run_status,
                   last_run_stats = EXCLUDED.last_run_stats, updated_at = now()`,
@@ -291,6 +296,9 @@ const rr_tx = { mode: new pgp.txMode.TransactionMode({ tiLevel: pgp.txMode.isola
 async function extract_step(conn, { run_id, started_at = new Date(), system = null, max_batches = null, log = () => {}, groups_override = null, safe_message = (e) => String(e && e.message) }) {
   const job = await read_job(conn);
   const W = job ? Number(job.watermark_id) : 0;
+  // capture groups this job row has stored over all runs (the stale check, P2-3): carried, and persisted with the rows
+  const prev_groups = Number((job && job.last_run_stats && job.last_run_stats.groups_total) || 0);
+  const total = (st) => Object.assign(st, { groups_total: prev_groups + st.groups });
   // From an empty watermark a run would list, count and plan the whole history first (Codex P2-9): the throttled
   // backfill (plan §9.4) sets the starting watermark; until then the regular path refuses.
   if (!groups_override && !W) throw new Error(`refusing: no watermark for ${JOB}; the backfill (plan §9.4) sets it first`);
@@ -314,16 +322,16 @@ async function extract_step(conn, { run_id, started_at = new Date(), system = nu
       await conn.tx(rr_tx, async (t) => {
         await process_batch(t, db_store(t), b.groups, { stats: next, log });
         next.batches++;
-        await write_job(t, { watermark_id: b.watermark, run_id, started_at, status: "ok", stats: next });
+        await write_job(t, { watermark_id: b.watermark, run_id, started_at, status: "ok", stats: total(next) });
       });
       Object.assign(stats, next);
       watermark = b.watermark;
     }
     watermark = final_watermark(plan, W, watermark, { system, override: !!groups_override });
-    await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "ok", stats }));
+    await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "ok", stats: total(stats) }));
   } catch (e) {
     stats.error = safe_message(e);
-    await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "error", stats })).catch(() => {});
+    await conn.tx((t) => write_job(t, { watermark_id: watermark, run_id, started_at, status: "error", stats: total(stats) })).catch(() => {});
     throw e;
   }
   return { watermark_before: W, watermark, stats, behind_groups: plan.left_groups, behind_rows: plan.left_rows };
@@ -340,6 +348,25 @@ async function extract_step(conn, { run_id, started_at = new Date(), system = nu
 //     such a day can have had a capture transaction still open when it was scanned (a capture commits in seconds);
 //     a day scanned later was complete. So the first reconcile re-checks every day whose scan could have missed a
 //     late commit, however long the hand-over was delayed.
+// The sweep (continuous only; Codex MRI round 3 P2-2): the windows above bound a late group by capture time, which
+//   nothing enforces (the job sets capture_datetime before it reads the file, a delayed producer can commit later,
+//   a restored partition brings back old ids; a group exactly FRESH_MS old at its scan has no fresh_from). So each
+//   continuous run also re-checks one slice of SWEEP_DAYS capture days, from a cursor (stats.sweep_next) that walks
+//   from HISTORY_START up to `since` and wraps. Every group below `since` is re-checked once per pass: a pass is
+//   (days from HISTORY_START to now) / SWEEP_DAYS runs. A group with no captures row and min id at or below the
+//   watermark is exactly what it finds (below).
+const SWEEP_DAYS = 1;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+// -> { from, to, next } for the slice to re-check, or null (nothing below `since`)
+function sweep_slice(cursor, since_iso, sweep_days = SWEEP_DAYS) {
+  const from = typeof cursor === "string" && DAY_RE.test(cursor) && cursor >= HISTORY_START ? cursor : HISTORY_START;
+  const since = Date.parse(since_iso);
+  const lo = Date.parse(`${from}T00:00:00Z`);
+  if (!(lo < since)) return from === HISTORY_START ? null : sweep_slice(HISTORY_START, since_iso, sweep_days);
+  const hi = Math.min(lo + sweep_days * 864e5, since);
+  return { from: new Date(lo).toISOString(), to: new Date(hi).toISOString(), next: hi >= since ? HISTORY_START : new Date(hi).toISOString().slice(0, 10) };
+}
+
 function reconcile_since(now, days, last_ok_started_at, from = null, fresh_from = null) {
   if (from) return new Date(from).toISOString();
   const base = now.getTime() - days * 864e5;
@@ -348,13 +375,15 @@ function reconcile_since(now, days, last_ok_started_at, from = null, fresh_from 
   return new Date(Math.min(base, last)).toISOString();
 }
 
-async function reconcile_plan(c, { days = 3, system = null, from = null, now = new Date() } = {}) {
+async function reconcile_plan(c, { days = 3, system = null, from = null, now = new Date(), sweep_days = SWEEP_DAYS } = {}) {
   const rj = await read_job(c, RECONCILE_JOB);
   const last_ok = rj && rj.last_run_status === "ok" ? rj.last_run_started_at : null;
   const bf = last_ok || from ? null : await read_job(c, BACKFILL_JOB);
   const fresh_from = (bf && bf.last_run_stats && bf.last_run_stats.fresh_from) || null;
   const since = reconcile_since(now, days, last_ok, from, fresh_from);
-  const src = await c.any(RECENT_GROUPS_SQL, [since, system]);
+  const src = await c.any(RECENT_GROUPS_SQL, [since, system, null]);
+  const sweep = from ? null : sweep_slice(rj && rj.last_run_status === "ok" && rj.last_run_stats ? rj.last_run_stats.sweep_next : null, since, sweep_days);
+  if (sweep) src.push(...(await c.any(RECENT_GROUPS_SQL, [sweep.from, system, sweep.to]))); // [from, to) lies below since: no overlap
   const job = await read_job(c);
   const W = job ? Number(job.watermark_id) : 0;
   const stored = await db_store(c).stored(src.map((x) => ({ system_id: x.system_id, g: x.g })));
@@ -366,7 +395,7 @@ async function reconcile_plan(c, { days = 3, system = null, from = null, now = n
     out.push({ system_id: s.system_id, g: s.g, min_id: s.min_id, source_rows: s.n, stored_rows: e ? Number(e.rows_read) : null });
   }
   const basis = from ? "manual" : last_ok ? "last_reconcile" : fresh_from ? "backfill_fresh_from" : "days";
-  return { since, basis, watermark: W, groups: src.length, differ: out };
+  return { since, basis, sweep, watermark: W, groups: src.length, differ: out };
 }
 
 // The reconcile --apply core (the caller holds the lock). Refused before the start watermark: until the hand-over
@@ -381,7 +410,7 @@ async function reconcile_apply(conn, { from = null, run_id, started_at = new Dat
   }
   // written only after a clean run
   await conn.tx((t) => write_job(t, { job: from ? RECONCILE_MANUAL_JOB : RECONCILE_JOB, watermark_id: 0, run_id, started_at, status: "ok",
-    stats: { since: plan.since, basis: plan.basis, differ: plan.differ.length } }));
+    stats: { since: plan.since, basis: plan.basis, differ: plan.differ.length, ...(from ? {} : { sweep: plan.sweep, sweep_next: plan.sweep ? plan.sweep.next : HISTORY_START }) } }));
   return out;
 }
 
@@ -393,7 +422,7 @@ async function reconcile_apply(conn, { from = null, run_id, started_at = new Dat
 //   covered_from   the first day of the run (set when its first day finishes)
 //   done_through   the last finished day; every day from covered_from to it is done
 //   fresh_from     the first day scanned less than FRESH_MS after it ended (null: none), for the first reconcile
-//   groups_total   capture groups read over all runs (a stale-checkpoint check: preflight)
+//   groups_total   capture groups read over all runs, written with every batch (the stale check: preflight)
 // A later run must give the same --from (it resumes after done_through); any other --from is refused, so a run can
 // never jump over days it has not done. The hand-over needs covered_from <= HISTORY_START (2026-07-01, Q9) and
 // done_through >= the day before its --to.
@@ -444,6 +473,9 @@ async function backfill(conn, { from, to, run_id, started_at = new Date(), pause
         await conn.tx(rr_tx, async (t) => {
           await process_batch(t, db_store(t), b.groups, { stats: next, log });
           next.batches++;
+          // the cumulative count goes with the rows it counts (Codex MRI round 3 P3-2: it was only written at the day's
+          // end, so a run stopped between a batch and the day's end, then resumed, finished the day with 0)
+          next.groups_total = prog.groups_total + next.groups;
           await write_job(t, { job: BACKFILL_JOB, watermark_id: 0, run_id, started_at, status: "ok", stats: next });
         });
         Object.assign(stats, next);
@@ -458,6 +490,7 @@ async function backfill(conn, { from, to, run_id, started_at = new Date(), pause
   } catch (e) {
     // done_through stays at the last finished day: the next run redoes this day (stored groups are skipped as unchanged)
     stats.error = safe_message(e);
+    stats.groups_total = prog.groups_total + stats.groups;
     await conn.tx((t) => write_job(t, { job: BACKFILL_JOB, watermark_id: 0, run_id, started_at, status: "error", stats })).catch(() => {});
     throw e;
   }
@@ -488,7 +521,9 @@ async function start_watermark_plan(c, { to }) {
 async function set_start_watermark(conn, { to, run_id, started_at = new Date() }) {
   const p = await start_watermark_plan(conn, { to });
   if (p.refuse) throw new Error(`refusing: ${p.refuse}`);
-  await conn.tx((t) => write_job(t, { watermark_id: p.watermark, run_id, started_at, status: "ok", stats: { set_by: "backfill", to } }));
+  const prev = await read_job(conn);
+  const groups_total = Number((prev && prev.last_run_stats && prev.last_run_stats.groups_total) || 0);
+  await conn.tx((t) => write_job(t, { watermark_id: p.watermark, run_id, started_at, status: "ok", stats: { set_by: "backfill", to, groups_total } }));
   return p;
 }
 
@@ -524,6 +559,6 @@ async function run_dry(c, { from, to, system = null, log = () => {} }) {
 module.exports = {
   extract_step, reconcile_plan, reconcile_since, reconcile_apply, run_dry, rr_tx, RECONCILE_JOB, RECONCILE_MANUAL_JOB, stale_checkpoints,
   backfill, backfill_days, backfill_refusal, backfill_status, FRESH_MS, set_start_watermark, start_watermark_plan, BACKFILL_JOB, BACKFILL_ROWS, next_day, process_batch, plan_batches, final_watermark, preflight, catalog_diff, read_job, write_job,
-  db_store, mem_store, new_stats, with_lock, gkey, read_group, totals_of,
+  db_store, mem_store, new_stats, with_lock, gkey, read_group, totals_of, sweep_slice, SWEEP_DAYS, GEN_SQL, CHECKPOINT_JOBS,
   JOB, LOCK_KEY, BATCH_ROWS, MIN_SCHEMA_VERSION, LIST_SQL, LIST_RANGE_SQL, TOTALS_SQL, RECENT_GROUPS_SQL, AGG_SQL, ROWS_SQL, FACT_CS, TALLY_CS,
 };

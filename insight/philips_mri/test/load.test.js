@@ -75,9 +75,12 @@ test("Codex P2-8: reconcile_plan reads the last successful reconcile and lists t
   ]);
   c.oneOrNone = async (sql, p) => (p[0] === L.RECONCILE_JOB ? { last_run_status: "ok", last_run_started_at: "2026-12-10T00:00:00Z" } : { watermark_id: "5" });
   const any = c.any;
-  c.any = async (sql, p) => { if (/capture_datetime >= \$1::timestamptz AND/.test(sql)) since = p[0]; return any(sql, p); };
+  const ranges = [];
+  c.any = async (sql, p) => { if (/capture_datetime >= \$1::timestamptz AND/.test(sql)) { ranges.push([p[0], p[2]]); if (since === null) since = p[0]; } return any(sql, p); };
   const r = await L.reconcile_plan(c, { now: new Date("2026-12-28T00:00:00Z") });
   assert.deepStrictEqual([since, r.since, r.watermark], ["2026-12-09T00:00:00.000Z", "2026-12-09T00:00:00.000Z", 5]);
+  // the sweep (Codex MRI round 3 P2-2): no cursor yet, so the first slice is the history start's day
+  assert.deepStrictEqual(ranges, [["2026-12-09T00:00:00.000Z", null], ["2026-07-01T00:00:00.000Z", "2026-07-02T00:00:00.000Z"]]);
 });
 
 const catalog_rows = (visible = () => false) => REGISTRY.map((r) => ({ metric_key: r.key, category: r.category, value_kind: r.value_kind, unit: r.unit,
@@ -90,39 +93,48 @@ test("Codex P2-13: the catalog check compares customer_visible (every pmr.* metr
   assert.deepStrictEqual(d.extra.map((x) => x.split("|")[0]), ["pmr.fatal"]);
 });
 
-test("Codex P2-13 / P3-3: apply refuses version 13 without the facts table, and a watermark with no captures row", async () => {
+// Codex MRI round 2 P2-3, round 3 P2-3 / P3-2: checkpoints against the schema generation and what they stored
+const GEN = "16401.16402.16403.16404";
+function pf(rows, { has_013 = true, any_capture = false, any_rmmu = false, any_stt = false, gen = GEN } = {}) {
   process.env.INSIGHT_PG_USER = "insight_writer";
-  const base = (has_013, w, any_capture) => conn([
+  return conn([
     [/current_user AS u/, { u: "insight_writer", su: false, can_read_0: true, has_013 }],
     [/schema_migrations/, { v: 13 }],
-    [/backfill_done/, { extract_w: w, backfill_done: null, backfill_groups: "0", rmmu_w: null, stt_w: null, reconcile_status: null, any_capture, any_rmmu: false, any_stt: false }],
-    [/any_capture/, { w, any_capture }],
+    [/AS gen,\s+EXISTS/, { gen, any_capture, any_rmmu, any_stt }],
+    [/job_name = ANY\(\$1\)/, rows.map((r) => ({ groups_total: "0", facts_total: "0", gen: GEN, ...r }))],
     [/metric_catalog/, catalog_rows()],
   ]);
-  await assert.rejects(L.preflight(base(false, null, false), { mode: "apply" }), /philips_mri_facts is missing/);
-  await assert.rejects(L.preflight(base(true, "500", false), { mode: "apply" }), /watermark 500 but philips_mri_captures is empty/);
-  const ok = await L.preflight(base(true, "500", true), { mode: "apply" });
+}
+
+test("apply refuses version 13 without the facts table; a first run (no job rows) passes", async () => {
+  await assert.rejects(L.preflight(pf([], { has_013: false }), { mode: "apply" }), /philips_mri_facts is missing/);
+  const ok = await L.preflight(pf([]), { mode: "apply" });
   assert.deepStrictEqual([ok.schema_version, ok.catalog.ok], [13, true]);
-  assert.strictEqual((await L.preflight(base(true, null, false), { mode: "apply" })).catalog.ok, true, "a first run: no job row yet");
 });
 
-// Codex MRI round 2 P2-3: 013 rolled back and re-applied under old job rows
-test("preflight apply refuses checkpoints that vouch for rows the tables no longer hold", async () => {
-  process.env.INSIGHT_PG_USER = "insight_writer";
-  const st = (x) => conn([
-    [/current_user AS u/, { u: "insight_writer", su: false, can_read_0: true, has_013: true }],
-    [/schema_migrations/, { v: 13 }],
-    [/backfill_done/, { extract_w: "0", backfill_done: null, backfill_groups: "0", rmmu_w: null, stt_w: null, reconcile_status: null, any_capture: false, any_rmmu: false, any_stt: false, ...x }],
-    [/any_capture/, { w: x.extract_w || "0", any_capture: !!x.any_capture }],
-    [/metric_catalog/, catalog_rows()],
-  ]);
-  await assert.rejects(L.preflight(st({ backfill_done: "2026-12-27", backfill_groups: "40" }), { mode: "apply" }), /read 40 capture groups through 2026-12-27 but there are no captures.*delete every philips_mri_\* job_state row/);
-  await assert.rejects(L.preflight(st({ rmmu_w: "3100" }), { mode: "apply" }), /philips_mri_rmmu_magnet has watermark 3100 but no RMMU facts/);
-  await assert.rejects(L.preflight(st({ stt_w: "9", any_rmmu: true }), { mode: "apply" }), /philips_mri_stt_magnet has watermark 9/);
-  await assert.rejects(L.preflight(st({ reconcile_status: "ok" }), { mode: "apply" }), /philips_mri_reconcile has a checkpoint/);
-  // consistent: a backfill over empty days only, or facts present
-  await L.preflight(st({ backfill_done: "2026-07-03", backfill_groups: "0" }), { mode: "apply" });
-  await L.preflight(st({ backfill_done: "2026-12-27", backfill_groups: "40", any_capture: true, rmmu_w: "3100", any_rmmu: true, stt_w: "9", any_stt: true }), { mode: "apply" });
+test("preflight refuses a checkpoint of another schema generation (013 rolled back and re-applied), or of none", async () => {
+  await assert.rejects(L.preflight(pf([{ job_name: L.BACKFILL_JOB, gen: "16301.16302.16303.16304", groups_total: "40" }], { any_capture: true }), { mode: "apply" }),
+    /philips_mri_backfill was written under another schema generation.*delete every philips_mri_\* job_state row/);
+  await assert.rejects(L.preflight(pf([{ job_name: "philips_mri_rmmu_magnet", gen: null }]), { mode: "apply" }), /philips_mri_rmmu_magnet was written under no schema generation/);
+  await assert.rejects(L.preflight(pf([{ job_name: L.RECONCILE_JOB, gen: "16201.16202.16203.16204" }]), { mode: "apply" }), /philips_mri_reconcile was written under another/);
+});
+
+test("within one generation: a checkpoint that stored rows needs them; one that stored nothing passes (Codex MRI round 3 P2-3)", async () => {
+  await assert.rejects(L.preflight(pf([{ job_name: L.BACKFILL_JOB, groups_total: "1" }]), { mode: "apply" }), /philips_mri_backfill stored 1 capture groups but there are no captures/);
+  await assert.rejects(L.preflight(pf([{ job_name: L.JOB, groups_total: "7" }]), { mode: "apply" }), /philips_mri_extract stored 7 capture groups/);
+  await assert.rejects(L.preflight(pf([{ job_name: "philips_mri_stt_magnet", facts_total: "9" }], { any_rmmu: true }), { mode: "apply" }), /philips_mri_stt_magnet inserted 9 facts but there are none/);
+  // Codex's two: an all-skip RMMU first batch (watermark 1, 0 inserted), and a hand-over above an empty backfilled day
+  await L.preflight(pf([{ job_name: "philips_mri_rmmu_magnet", facts_total: "0" }]), { mode: "apply" });
+  await L.preflight(pf([{ job_name: L.BACKFILL_JOB, groups_total: "0" }, { job_name: L.JOB, groups_total: "0" }]), { mode: "apply" });
+  await L.preflight(pf([{ job_name: L.BACKFILL_JOB, groups_total: "40" }, { job_name: "philips_mri_rmmu_magnet", facts_total: "3" }], { any_capture: true, any_rmmu: true }), { mode: "apply" });
+});
+
+test("write_job stamps the schema generation on every checkpoint row (in the same statement)", async () => {
+  const c = conn([]);
+  await L.write_job(c, { job: L.JOB, watermark_id: 5, run_id: "r", started_at: new Date(), status: "ok", stats: {} });
+  const sql = c.log.find((q) => typeof q === "string" && /INSERT INTO insight.job_state/.test(q));
+  assert.match(sql, /\$6::jsonb \|\| jsonb_build_object\('gen', concat_ws\('\.', to_regclass\('insight\.philips_mri_facts'\)::oid, to_regclass\('insight\.philips_mri_tallies'\)::oid, to_regclass\('insight\.philips_mri_captures'\)::oid, to_regclass\('insight\.philips_mri_magnet_facts'\)::oid\)\)/);
+  assert.deepStrictEqual(L.CHECKPOINT_JOBS(), [L.JOB, L.BACKFILL_JOB, L.RECONCILE_JOB, "philips_mri_rmmu_magnet", "philips_mri_stt_magnet"]);
 });
 
 test("preflight: every source table the run reads needs SELECT (the magnet extract names its two)", async () => {
@@ -234,7 +246,8 @@ function rc_conn(jobs) {
   const c = conn([[/FROM insight.job_state/, null], [/GROUP BY system_id, capture_datetime/, []], [/FROM insight.philips_mri_captures/, []]]);
   const o = c.oneOrNone, none = c.none, any = c.any;
   c.oneOrNone = (sql, p) => { o(sql, p); return jobs[p[0]] || null; };
-  c.any = (sql, p) => { if (/GROUP BY system_id, capture_datetime/.test(sql)) c.since = p[0]; return any(sql, p); };
+  c.ranges = [];
+  c.any = (sql, p) => { if (/GROUP BY system_id, capture_datetime/.test(sql)) { c.ranges.push([p[0], p[2] === undefined ? null : p[2]]); if (c.since === undefined) c.since = p[0]; } return any(sql, p); };
   c.none = (sql, p) => { if (/INSERT INTO insight.job_state/.test(sql) && p.length >= 6) writes.push({ job: p[0], stats: JSON.parse(p[5]) }); return none(sql, p); };
   c.writes = writes;
   return c;
@@ -254,6 +267,12 @@ test("reconcile --apply: refused before the start watermark; a manual --from nev
   const later = rc_conn({ ...jobs, [L.RECONCILE_JOB]: { last_run_status: "ok", last_run_started_at: "2026-12-27T00:00:00Z" } });
   const r2 = await L.reconcile_apply(later, { run_id: "r", started_at: now });
   assert.deepStrictEqual([r2.basis, later.since], ["last_reconcile", "2026-12-25T12:00:00.000Z"]);
+  // the continuous row carries the sweep cursor (Codex MRI round 3 P2-2); the manual row has none
+  assert.deepStrictEqual([f.writes[0].stats.sweep_next, later.writes[0].stats.sweep_next], ["2026-07-02", "2026-07-02"]);
+  assert.ok(!("sweep_next" in m.writes[0].stats));
+  const cur = rc_conn({ ...jobs, [L.RECONCILE_JOB]: { last_run_status: "ok", last_run_started_at: "2026-12-27T00:00:00Z", last_run_stats: { sweep_next: "2026-12-24" } } });
+  await L.reconcile_apply(cur, { run_id: "r", started_at: now });
+  assert.deepStrictEqual([cur.ranges[1], cur.writes[0].stats.sweep_next], [["2026-12-24T00:00:00.000Z", "2026-12-25T00:00:00.000Z"], "2026-12-25"]);
 });
 
 test("start-watermark: refused while the extract has a watermark or the backfill is short; else just below the first id captured at --to", async () => {
@@ -317,4 +336,53 @@ test("put_group records derive's pending days in its transaction: tallies writte
   const w = await L.db_store(t).put_group(b);
   assert.deepStrictEqual([w.inserted, w.existing], [1, 1]);
   assert.deepStrictEqual(pend, [{ S: ["2026-12-20", "2026-12-21", "2026-12-22"] }]);
+});
+
+// Codex MRI round 3 P2-2: a group made visible after its day's scan, below the hand-over watermark, older than every
+// window (its day scanned exactly FRESH_MS after it ended: no fresh_from). The sweep re-checks it.
+test("sweep_slice: one slice per run from the history start up to since, then it wraps; every day once per pass", () => {
+  const since = "2026-07-05T06:00:00.000Z";
+  const seen = [];
+  let cur = null;
+  for (let i = 0; i < 6; i++) { const s = L.sweep_slice(cur, since); seen.push([s.from.slice(0, 13), s.to.slice(0, 13)]); cur = s.next; }
+  assert.deepStrictEqual(seen, [["2026-07-01T00", "2026-07-02T00"], ["2026-07-02T00", "2026-07-03T00"], ["2026-07-03T00", "2026-07-04T00"],
+    ["2026-07-04T00", "2026-07-05T00"], ["2026-07-05T00", "2026-07-05T06"], ["2026-07-01T00", "2026-07-02T00"]]);
+  assert.deepStrictEqual(L.sweep_slice("garbage", since).from, "2026-07-01T00:00:00.000Z");
+  assert.deepStrictEqual(L.sweep_slice("2026-06-01", since).from, "2026-07-01T00:00:00.000Z", "before the history start");
+  assert.deepStrictEqual(L.sweep_slice("2026-08-01", since).from, "2026-07-01T00:00:00.000Z", "a cursor past since wraps");
+  assert.strictEqual(L.sweep_slice(null, "2026-07-01T00:00:00.000Z"), null);
+});
+
+test("the continuous reconcile finds the late Dec 20 group (no captures row, min id 100 <= watermark 500) when the sweep reaches it", async () => {
+  const late = { system_id: "SME00001", g: "2026-12-20T10:00:00.000000Z", n: 3, max_id: "102", min_id: "100" };
+  const mk = (cursor) => {
+    const c = conn([[/FROM insight.philips_mri_captures/, []]]);
+    c.oneOrNone = async (sql, p) => (p[0] === L.RECONCILE_JOB ? { last_run_status: "ok", last_run_started_at: "2026-12-27T00:00:00Z", last_run_stats: { sweep_next: cursor } }
+      : p[0] === L.JOB ? { watermark_id: "500" } : null);
+    c.any = async (sql, p) => (/GROUP BY system_id, capture_datetime/.test(sql) ? (p[2] && p[0] <= late.g.slice(0, 19) && late.g.slice(0, 19) < p[2] ? [late] : [])
+      : /philips_mri_captures/.test(sql) ? [] : []);
+    return c;
+  };
+  const now = new Date("2026-12-28T00:00:00Z");
+  const miss = await L.reconcile_plan(mk("2026-12-19"), { now });
+  assert.deepStrictEqual([miss.since, miss.sweep.from, miss.differ.length], ["2026-12-25T00:00:00.000Z", "2026-12-19T00:00:00.000Z", 0]);
+  const hit = await L.reconcile_plan(mk("2026-12-20"), { now });
+  assert.deepStrictEqual(hit.differ.map((d) => [d.g, d.min_id, d.stored_rows]), [[late.g, "100", null]]);
+  assert.strictEqual(hit.sweep.next, "2026-12-21");
+});
+
+// Codex MRI round 3 P3-2: stopped after a batch checkpoint, before the day's; resumed with the group unchanged
+test("backfill: the groups count goes with every batch, so a resumed day keeps it (not 0)", async () => {
+  const days = { "2026-07-01": day_groups("2026-07-01", 1, 10) };
+  const c = bf_conn(days);
+  const none = c.none;
+  c.none = (sql, p) => { if (/INSERT INTO insight.job_state/.test(sql) && p.length >= 6 && JSON.parse(p[5]).done_through) throw new Error("killed"); return none(sql, p); };
+  await assert.rejects(L.backfill(c, { from: "2026-07-01", to: "2026-07-02", run_id: "r", pause_ms: 0 }), /killed/);
+  const kept = c.jobs[L.BACKFILL_JOB];
+  assert.deepStrictEqual([kept.last_run_stats.done_through, kept.last_run_stats.groups_total], [null, 1], "the batch checkpoint has the count");
+  const c2 = bf_conn(days, { job: kept });
+  const any = c2.any;
+  c2.any = (sql, p) => (/FROM insight.philips_mri_captures/.test(sql) ? [{ system_id: "S", g: "2026-07-01T00:00:00.000000Z", rows_read: 1, max_id: "10" }] : any(sql, p));
+  const r = await L.backfill(c2, { from: "2026-07-01", to: "2026-07-02", run_id: "r2", pause_ms: 0 });
+  assert.deepStrictEqual([r.done_through, r.groups, r.groups_total], ["2026-07-01", 0, 1]);
 });
