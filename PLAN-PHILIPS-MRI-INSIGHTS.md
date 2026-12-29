@@ -8,9 +8,10 @@ last change `ddf4360`), rehearsed (§8.5), yours to apply. **MRI-2 built**: logc
 days, read-only coverage / capabilities / inventory; local PG check clean. **Codex round 2 fixed** (§9.8: 4 P1,
 8 P2, 4 P3; §9.7 rollback). **Codex round 3 fixed** (§9.9, 2026-12-29: 2 P1, 5 P2, 2 P3). **Codex round 4
 fixed** (§9.10, 2026-12-29: 1 P1, 8 P2, 2 P3; the monitor reads by byte position, the generation pin). **Codex
-round 5 fixed** (§9.11, 2026-12-29: 1 P1, 6 P2, 2 P3; complete monitor lines only, atomic line + mark). Next: Codex
-round 6 (`REVIEW-MRI-ROUND6-HANDOFF.md`, the round-5 fixes only), then the prod rollout, then MRI-4 findings
-(groundwork: `~/philips_mri_evidence/mri4/`).
+round 5 fixed** (§9.11, 2026-12-29: 1 P1, 6 P2, 2 P3; complete monitor lines only, atomic line + mark). **Codex round
+6 fixed** (§9.12, 2026-12-29: 1 P1, 6 P2, 1 P3; the conditional checkpoint, a failed mark replays the file, the
+aggregate path fails closed). Next: Codex round 7 (`REVIEW-MRI-ROUND7-HANDOFF.md`, the round-6 fixes only), then the
+prod rollout, then MRI-4 findings (groundwork: `~/philips_mri_evidence/mri4/`).
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -884,6 +885,49 @@ was rewritten again; its header states the rules. The §9.10 row for P2-7 is rep
 missing mark reads the whole file into memory once (marked reads read only the cached line and the new bytes); a
 replaced file that repeats the cached line before new readings re-reads them (duplicates, not loss) — detection by file
 identity stays a follow-up; the SQLSTATE check validates the class and accepts any suffix within it.
+
+### 9.12 Codex review round 6 (`REVIEW-MRI-ROUND6-CODEX.md`, 1 P1 / 6 P2 / 1 P3): what changed, 2026-12-29
+
+5 of the 9 round-5 findings closed; the 8 new ones, all accepted. The monitor checkpoint now follows three rules:
+**(1)** a stored mark that does not hold costs a replay of the file, never a guess; **(2)** the line and its mark are
+written together, and only over the pair the capture read; **(3)** a cache with no mark (the old reader's) finds its
+own line before it uses the time, and the boundary it finds is stored even when nothing follows. The §9.11 rows for
+P2-2 to P2-4 are replaced by the rows here.
+
+| Finding | Change |
+|---|---|
+| **P1-1** the Postgres dry-run trace serialised the parameters (the monitor JSON) | `util/dry_run.js` records each parameter's **shape** only (`<string 12>`, `<object 3 keys>`, `<Buffer n bytes>` …), for every job: a parameter can be device text in any of them. The checkpoint `EVAL` is recorded with its keys and argument lengths and not sent; `MULTI` is no longer allow-listed. Tests read the **whole** trace, including one through the real job under `DRY_RUN=1` |
+| **P2-1** a file waiting for its first LF made other files replay (the whole-file path returned empty text; an empty row array failed the aggregator) | Every read goes through `get_monitor_delta`, so no complete line is `null` for a new system too. A file whose lines parse to no row is left out of the insert and of the checkpoints. Test with the real aggregator |
+| **P2-2** a failed mark read after a later copy of the cached line (skipping what came before it); after a truncation the old mark could become valid again | A mark that is stored but does not hold, or is unparseable, or was written with another line, reads the **whole file** (`lost`). A failed mark with nothing to read stores the **reset mark** `{pos: 0, start: 0}` (read from the start), so the old position is retired |
+| **P2-3** a late idle writer replaced a newer checkpoint; the two keys were read by two GETs | Reads use one `MGET`. Every checkpoint (after stored rows, and idle) is **one Lua script**: it compares both keys with the raw pair the capture read and, if equal, writes both with one `MSET`; otherwise it writes nothing (`changed`, logged W). A capture that was overtaken, or a rollback to the old reader that changed the line, leaves the newer state |
+| **P2-4** the second legacy read could still use the time (the last time match was another reading; a failed idle write) | With no mark, the boundary is the **first complete line equal to the cached line**, then (if none) the last line holding the time, the old reader's rule. The boundary line and its mark are stored even when nothing follows; a write that fails is logged and the next read resolves the cache again (by the line, so a same-time append is read) |
+| **P2-5** a MULTI could apply the line and fail the mark | Replaced by the script's single `MSET` (one command: both keys or neither). The job checks each checkpoint's result and logs W when it is not written; the next capture re-reads (duplicates, not loss) |
+| **P2-6** an aggregate INSERT failure logged the raw error and the value array, and the cache moved on | `util/phil_mri_monitor_helpers.js`: each helper logs `safe_error` with notes that carry no values (the secondary helper's success note too) and **rethrows** it, sanitised; every aggregator (`initialUpdate/*`, `update_secondary_table/*`, `insert_display_data.js`) logs `safe_error` and returns false. No checkpoint, and the JSON row is not marked processed |
+| **P3-1** a protected `Error.prepareStackTrace` (non-writable, or an accessor) bypassed the sanitizer | `call_site` reads the property's descriptor (no getter runs). An accessor, or a hook that can be neither redefined nor assigned, gives a header-only error; restoring the hook and the limit is guarded |
+
+**Found while fixing, not in the review:** `processing/phil_mri_monitor_data/initialUpdate/minValue.js` had
+an assignment where a comparison with a hard-coded system id was meant: on the initial-update path, the last day of a
+`min` file (helium level) would be written under that id and its date format. It also used `addLogEvent` without importing it, so its catch
+threw. Both fixed. Prod (read-only): every aggregate row under that id comes from that system's own captures, so no row
+has been mis-attributed yet.
+
+**Checks:**
+- All 41 test files pass. New: `jobs/Philips/MRI/__tests__/monitor_aggregate.test.js` (the real aggregation path:
+  P2-6, P2-1 both ways, the job's W on a checkpoint not written), `monitor_dry_run.test.js` (the real job under
+  `DRY_RUN=1`), `fake_redis.js` (an in-memory client with the script's semantics, used by the reader, helper and job
+  tests, which now run the real Redis helper).
+- **Real Redis** (`~/philips_mri_evidence/mri2/review6/redis_cas.js`, a throwaway local Redis 6 through node-redis 4):
+  the first write, the one-MGET read, a stale expectation, an interleaved late writer, a rollback write of the line
+  alone, a wrong-type key (fails, writes nothing, logs no value), and the dry-run guard around a real client.
+- Round-6 mutations: **22 of 25 caught** by the suite (`review6/mutate.js`); the script's line comparison is caught by
+  the real-Redis check; the other two are equivalent (the aggregator logs an error the helpers already sanitised; the
+  frozen-hook branch is also caught by the post-swap descriptor check).
+- No insight code changed; the PG14 rehearsal stands as in §9.11.
+
+**Accepted, not changed:** a rollback to the old reader and back replays each file once (the mark no longer matches);
+a failed mark replays the whole file (duplicate rows in `mag.philips_mri_json`; the display aggregates are recomputed from the replayed batch);
+a checkpoint lost to a concurrent writer re-reads; Lua scripting must be available on the Redis server (standard since
+2.6).
 
 ---
 
