@@ -6,9 +6,10 @@ last change `ddf4360`), rehearsed (§8.5), yours to apply. **MRI-2 built**: logc
 (`0a47687`, §9.6), the magnet extract (`f374317`, §9.3) and the throttled backfill with the watermark hand-over
 (`420b8b2`, §9.4); prod dry runs equal the independent SQL. **MRI-3 built** (§10): daily, families, the pending
 days, read-only coverage / capabilities / inventory; local PG check clean. **Codex round 2 fixed** (§9.8: 4 P1,
-8 P2, 4 P3; §9.7 rollback). **Codex round 3 fixed** (§9.9, 2026-12-29: 2 P1, 5 P2, 2 P3). Next: Codex round 4
-(`REVIEW-MRI-ROUND4-HANDOFF.md`, the round-3 fixes only), then the prod rollout, then MRI-4 findings (groundwork:
-`~/philips_mri_evidence/mri4/`).
+8 P2, 4 P3; §9.7 rollback). **Codex round 3 fixed** (§9.9, 2026-12-29: 2 P1, 5 P2, 2 P3). **Codex round 4
+fixed** (§9.10, 2026-12-29: 1 P1, 8 P2, 2 P3; the monitor reads by byte position, the generation pin). Next: Codex
+round 5 (`REVIEW-MRI-ROUND5-HANDOFF.md`, the round-4 fixes only), then the prod rollout, then MRI-4 findings
+(groundwork: `~/philips_mri_evidence/mri4/`).
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -677,6 +678,14 @@ days ask for a recompute; they never let a source row be skipped) and the manual
 The refusal names each stale row. To reset: delete every `philips_mri_*` job_state row, then start again at the
 backfill (§9.4). There is no partial reset; derive rebuilds in full after a backfill anyway.
 
+**While a writer runs (round 4 P2-6):** the preflight check above runs once, but a writer keeps progress in memory
+between transactions (the backfill's covered days, a magnet replay). Under `with_lock` the apply preflight pins the
+generation it checked, and every checkpoint write of that run (`write_job`, error checkpoints included) is an
+`INSERT … SELECT … WHERE <current generation> = <pinned>` in the same transaction as the rows. If 013 is rolled back
+and re-applied between two transactions, the next write matches nothing: the run stops with "the insight schema
+generation changed since this run's preflight", its transaction (rows included) rolls back, and no row claims the
+lost progress. Rolling back with writers stopped remains the procedure; the pin covers the case where one was not.
+
 ### 9.8 Codex review round 2 (`REVIEW-MRI-ROUND2-CODEX.md`, 4 P1 / 8 P2 / 4 P3): what changed, 2026-12-28
 
 **Parsers (deploy is yours):**
@@ -802,6 +811,49 @@ backfill (§9.4). There is no partial reset; derive rebuilds in full after a bac
 **Accepted, not changed:** a writer that stalls for more than `SETTLE_MS` mid-file (round 2); a monitor line repeated
 identically; `xmax = 0` as the insert test (kept by a regression test; recheck on a PG upgrade); the half-hour
 daily full replay's cost under the shared lock (on the half-hourly schedule) is measured at MRI-5.
+
+### 9.10 Codex review round 4 (`REVIEW-MRI-ROUND4-CODEX.md`, 1 P1 / 8 P2 / 2 P3): what changed, 2026-12-29
+
+6 of the 9 round-3 findings closed; the 11 new ones, all accepted:
+
+| Finding | Change |
+|---|---|
+| **P1-1** a failed delta command put the cached monitor line into the exec error, the console and the log | The shell reader is gone (`read/sh/get_monitor_delta.sh`, `read/exec-monitor_delta.js` deleted). `data_acquisition/monitor_read.js` reads in process: nothing from the cache reaches a command line. Every catch on the monitor path logs `safe_error` only, with no `console.log(error)` |
+| **P2-7** a later identical copy of the cached line hid the readings between (and the legacy trim was ambiguous) | **Reads by byte position.** Next to the line (`<SME>.<file>`, the key the old reader shares), the cache keeps `<SME>.<file>.pos = {pos, h}`: the byte position just after the line and a hash of the line it was written with. A read checks that the bytes before `pos` are the cached line, then reads from `pos`; a line that had no newline yet and has grown is read again whole. No usable mark (a value cached before this version, a rotated, replaced or rewritten file, a mark from another line): the last line holding the cached time, **the old reader's boundary**, used once, after which reads use the mark. Neither: the whole file. Writes delete the old mark, set the line, then the new mark, so a mark never outlives its line. Randomised test: 300 runs of appends (repeats, equal times, NULs, CRs, open lines) read every line exactly once, in order |
+| **P2-1** the error header took any word as class or code; a getter or a Proxy got through or threw | `util/safe_error.js`: the class comes from a reviewed set (built-ins, pg, redis 4), the code from Node's errno list (plus resolver and child-process codes) or a SQLSTATE with a reviewed class. Each property is read once; inspection that throws gives the fixed header `Error in <op>` |
+| **P3-2** a failed frame capture left the stack limit changed | Restored in `finally`; a failed capture gives a header-only error |
+| **P2-2** a `\|` in a system id or dim moved fields: an extra fact hid as a severity fact; two magnet tuples serialised alike; `constructor` threw | **Tuple keys** everywhere a cell is keyed (`vocab.js cell_key`, a JSON array): verify, the dry run, the magnet extract and magnet-verify. The metric is the tuple's own; the vocabulary lookups use own properties only. Redaction runs only on output |
+| **P2-3** the CLI printed the range's `--system`, reconcile `differ` rows and derive stats unredacted | Everything the CLI prints goes through `vocab.js redact_out`: every `system` / `system_id` field and `systems` list follows the `SME` + five digits rule. The objects queries and repairs use are untouched |
+| **P2-4** at one reconcile a day the sweep never wrapped | **The pass end is pinned** when a pass starts (`stats.sweep_end`) and held until the cursor reaches it; completed passes are counted (`stats.sweep_passes`). A pass is (pass end − 07-01) / `SWEEP_DAYS` successful runs at any cadence. A cursor that is not a calendar day (09-31) restarts at 07-01. Tested with time advancing, daily and half-hourly. One day per slice stays: at the stage's half-hourly cadence a pass is ~180 runs (~4 days); at a daily cadence it would be ~6 months. MRI-5 measures the slice query (the index leads with `system_id`; the continuous query has no system filter) before raising `SWEEP_DAYS`, and alerts on `sweep_passes` not moving |
+| **P2-5** a replay's inserts were committed without their count | Each replay transaction (window and full) writes the cumulative `facts_total` with its rows, keeping the last run's watermark, start time, status and `full_replay_at` (which moves only when the whole replay is done) |
+| **P2-6** a running backfill could stamp the new generation on old progress | The generation pin (§9.7) |
+| **P2-8** the legacy RMMU history job read a failed cache read as "start from the first file" | `rmmu_history.js` stops (E event) when the cached name is `undefined` |
+| **P3-1** RMMU cache notes carried the file name (the cached value); the shared Redis listener printed raw errors | The notes carry the key's parts only; `redis/index.js` prints the `safe_error` header |
+
+The round-3 rows for P2-5 (the shell script's whole-line match) and the sweep's moving end are replaced by the rows
+above.
+
+**Checks:**
+- All 37 test files pass. Round-4 mutations: **42 of 43 caught** (`~/philips_mri_evidence/mri2/review4/mutate.js`).
+  The one not caught is equivalent: the replay row's explicit `full_replay_at: prev_full`, which the current order
+  already guarantees (`full_replay_at` is set after the replay loop).
+- **Local PG14** (`review4/pg/round4_apply.js`; every round-2 and round-3 check repeats with the same results):
+  - **W** the conditional checkpoint write on real PG: insert and update paths work; under a pinned generation that no
+    longer matches it writes nothing and refuses;
+  - **G** a backfill paused after its 07-01 batch while 013 is rolled back and re-applied. **Unpinned** (the round-3
+    code path) it finishes `done_through` 07-02 under the new generation with only 07-02's capture, and the next
+    preflight passes: Codex's case, reproduced. **Pinned** (`with_lock` + apply preflight) it stops at the next
+    checkpoint, writes no row and leaves no captures, so the restart is clean;
+  - **H** an all-skip RMMU source (watermark 3), an eligible row made visible below it, a full replay that inserts and
+    commits, then an injected forward failure: the row keeps `facts_total` 1, the last run's start time and the old
+    `full_replay_at`. The retry inserts nothing and keeps the count; `full_replay_at` moves once it completes;
+  - **S** the sweep with the pinned end: the 12-24 group repaired when its slice came; `sweep_end` and `sweep_passes`
+    carried.
+
+**Accepted, not changed:** the first monitor read of each file after this deploy keeps the old reader's boundary (no
+mark yet); after a rollback to the old reader and a return, a mark is refused unless its line is textually identical
+to the newer cached line (a repeated reading), the only case that re-reads; a file rewritten in place that keeps the
+cached line's bytes at the same position is taken as unchanged up to there.
 
 ---
 
