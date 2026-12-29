@@ -7,8 +7,9 @@ last change `ddf4360`), rehearsed (§8.5), yours to apply. **MRI-2 built**: logc
 (`420b8b2`, §9.4); prod dry runs equal the independent SQL. **MRI-3 built** (§10): daily, families, the pending
 days, read-only coverage / capabilities / inventory; local PG check clean. **Codex round 2 fixed** (§9.8: 4 P1,
 8 P2, 4 P3; §9.7 rollback). **Codex round 3 fixed** (§9.9, 2026-12-29: 2 P1, 5 P2, 2 P3). **Codex round 4
-fixed** (§9.10, 2026-12-29: 1 P1, 8 P2, 2 P3; the monitor reads by byte position, the generation pin). Next: Codex
-round 5 (`REVIEW-MRI-ROUND5-HANDOFF.md`, the round-4 fixes only), then the prod rollout, then MRI-4 findings
+fixed** (§9.10, 2026-12-29: 1 P1, 8 P2, 2 P3; the monitor reads by byte position, the generation pin). **Codex
+round 5 fixed** (§9.11, 2026-12-29: 1 P1, 6 P2, 2 P3; complete monitor lines only, atomic line + mark). Next: Codex
+round 6 (`REVIEW-MRI-ROUND6-HANDOFF.md`, the round-5 fixes only), then the prod rollout, then MRI-4 findings
 (groundwork: `~/philips_mri_evidence/mri4/`).
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
@@ -371,7 +372,8 @@ Tests for each fail without the fix (`data_acquisition/__tests__/philips_mri_log
   repeats earlier in the file would repeat lines; a truncated or rotated file returns nothing and the pointer jumps
   to the new last line (a gap). Monitor data feeds Magnet Health and the alert processor, not insights; left for its
   owner. (Later fixed after Codex review: the last occurrence, a missing anchor reads the whole file (§9.6 P2.10),
-  and the line cached is the last line of the read that was stored (§9.8 P2.5).)
+  and the line cached is the last line of the read that was stored (§9.8 P2.5); now an in-process reader by byte
+  position over complete lines, §9.10 and §9.11.)
 - `mag.philips_mri_monitoring_data` holds one aggregate per capture (trigger from `_agg`), not readings.
 - 1980-dated monitor rows: 1 in all history (2025-07-24); 0 in current files.
 
@@ -854,6 +856,34 @@ above.
 mark yet); after a rollback to the old reader and a return, a mark is refused unless its line is textually identical
 to the newer cached line (a repeated reading), the only case that re-reads; a file rewritten in place that keeps the
 cached line's bytes at the same position is taken as unchanged up to there.
+
+### 9.11 Codex review round 5 (`REVIEW-MRI-ROUND5-CODEX.md`, 1 P1 / 6 P2 / 2 P3): what changed, 2026-12-29
+
+9 of the 11 round-4 findings closed; the 9 new ones, all accepted. The monitor reader (`data_acquisition/monitor_read.js`)
+was rewritten again; its header states the rules. The §9.10 row for P2-7 is replaced by the P2-1 to P2-4 rows here.
+
+| Finding | Change |
+|---|---|
+| **P1-1** a failed monitor insert printed the pg error (with its formatted query, holding a cached field); the caller then aggregated and cached anyway. The acquisition dry-run trace copied Redis values | `bulk_jsonb_insert.js` logs `safe_error` only and returns null; `insert_jsonb_data.js` stops on null (no aggregation, no cache write). Test with the real reader, parser and insert helper and a pg stub rejecting with the marker in `e.query`: nothing in the console or log. `util/dry_run.js` records the Redis key and each value's length only (`<N chars>`) |
+| **P2-1** an open line completed by CRLF was read twice; a value whose digits arrived in two writes was stored twice | **Complete lines only.** A read stops at the last LF; the bytes after it wait until their LF is there (the device ends every line with LF: a read-only check of the collector's last bytes found 1485 of 1486 monitor files ending in LF and one in NULs). Tests: CR and LF in separate writes, digits in separate writes, randomised split writes (300 runs) |
+| **P2-2** an idle cutover never stored a mark, so every later read used the time | When the legacy (unmarked) boundary line **is** the cached line, the read returns its bytes as `verified`, and an empty read stores that mark alone (`set_monitor_mark`) with the cached line's hash. The line key is untouched. Test: idle cutover, then a same-time append |
+| **P2-3** a failed mark write lost the next same-time reading; a DEL then a failed SET dropped a good mark | Line and mark are written in one Redis `MULTI` (`updateRedisLine`): both or neither. A failed write returns false and leaves the previous line and mark, so the next read repeats the last batch (duplicates, never loss). Test: injected failed write, then the next capture |
+| **P2-4** a mark that failed fell back to the time and skipped a different reading; a line over 64 KiB or ending in two CRs forced that fallback | The mark is `{pos, start, h}`: bytes `[start, pos)` must be a whole line (the byte before `start` is LF, the byte at `pos − 1` is LF) whose text matches. No fixed lookback: only those bytes are read. A failed mark reads after the **first** complete line equal to the cached text (a later repeat can only re-read), or the whole file; the time is used only for a cache with no mark at all. One normalisation on both sides (NULs removed, outer whitespace trimmed). Tests: a 70 KiB line, two CRs, a replaced file, a mark inside a longer line, a line grown in place |
+| **P2-5** a malformed sweep cursor (`2026-09-00`, month 99) threw before the checkpoint, so every retry threw; a rolled-over end (09-31) resumed a pass | `sweep_slice` checks both fields: the cursor is a calendar day that round-trips through `Date`, the end a full ISO instant that round-trips. An invalid pair restarts at 07-01 together |
+| **P2-6** full derive printed an orphan pending key (a `pending_after` map key) verbatim | `pending_after` is printed as records, `{system_id, days}` sorted by key, so `redact_out` checks each id. The stored map is unchanged |
+| **P3-1** a nested `with_lock` cleared the outer generation pin | A second lock scope in the same process is refused (the lock is released first); a write under a scope with no pinned generation throws |
+| **P3-2** a throwing `Error.prepareStackTrace` escaped the sanitizer | `call_site` sets the hook aside, captures and reads the stack inside the guard, and restores the hook and the limit in `finally` |
+
+**Checks:**
+- All 39 test files pass. Round-5 mutations: **26 of 27 caught** (`~/philips_mri_evidence/mri2/review5/mutate.js`).
+  The one not caught is equivalent: the insert helper's failure is seen through its null date, which the caller
+  already checks.
+- **Local PG14** (`review5/pg/round5_apply.js`): every round-4 section repeats with the same results.
+
+**Accepted, not changed:** a reading with no LF yet waits for the next run (one reading late, never lost); a failed or
+missing mark reads the whole file into memory once (marked reads read only the cached line and the new bytes); a
+replaced file that repeats the cached line before new readings re-reads them (duplicates, not loss) — detection by file
+identity stays a follow-up; the SQLSTATE check validates the class and accepts any suffix within it.
 
 ---
 
