@@ -270,9 +270,12 @@ test("reconcile --apply: refused before the start watermark; a manual --from nev
   // the continuous row carries the sweep cursor (Codex MRI round 3 P2-2); the manual row has none
   assert.deepStrictEqual([f.writes[0].stats.sweep_next, later.writes[0].stats.sweep_next], ["2026-07-02", "2026-07-02"]);
   assert.ok(!("sweep_next" in m.writes[0].stats));
-  const cur = rc_conn({ ...jobs, [L.RECONCILE_JOB]: { last_run_status: "ok", last_run_started_at: "2026-12-27T00:00:00Z", last_run_stats: { sweep_next: "2026-12-24" } } });
+  const cur = rc_conn({ ...jobs, [L.RECONCILE_JOB]: { last_run_status: "ok", last_run_started_at: "2026-12-27T00:00:00Z", last_run_stats: { sweep_next: "2026-12-24", sweep_end: "2026-12-25T12:00:00.000Z", sweep_passes: 2 } } });
   await L.reconcile_apply(cur, { run_id: "r", started_at: now });
-  assert.deepStrictEqual([cur.ranges[1], cur.writes[0].stats.sweep_next], [["2026-12-24T00:00:00.000Z", "2026-12-25T00:00:00.000Z"], "2026-12-25"]);
+  const st = cur.writes[0].stats;
+  assert.deepStrictEqual([cur.ranges[1], st.sweep_next, st.sweep_end, st.sweep_passes], [["2026-12-24T00:00:00.000Z", "2026-12-25T00:00:00.000Z"], "2026-12-25", "2026-12-25T12:00:00.000Z", 2]);
+  // the first continuous row pinned its pass end at its own since (Codex MRI round 4 P2-4)
+  assert.deepStrictEqual([f.writes[0].stats.sweep_end, f.writes[0].stats.sweep_passes], ["2026-12-20T00:00:00.000Z", 0]);
 });
 
 test("start-watermark: refused while the extract has a watermark or the backfill is short; else just below the first id captured at --to", async () => {
@@ -340,17 +343,39 @@ test("put_group records derive's pending days in its transaction: tallies writte
 
 // Codex MRI round 3 P2-2: a group made visible after its day's scan, below the hand-over watermark, older than every
 // window (its day scanned exactly FRESH_MS after it ended: no fresh_from). The sweep re-checks it.
-test("sweep_slice: one slice per run from the history start up to since, then it wraps; every day once per pass", () => {
+test("sweep_slice: one slice per run from the history start up to the pinned end, then it wraps; every day once per pass", () => {
   const since = "2026-07-05T06:00:00.000Z";
   const seen = [];
-  let cur = null;
-  for (let i = 0; i < 6; i++) { const s = L.sweep_slice(cur, since); seen.push([s.from.slice(0, 13), s.to.slice(0, 13)]); cur = s.next; }
-  assert.deepStrictEqual(seen, [["2026-07-01T00", "2026-07-02T00"], ["2026-07-02T00", "2026-07-03T00"], ["2026-07-03T00", "2026-07-04T00"],
-    ["2026-07-04T00", "2026-07-05T00"], ["2026-07-05T00", "2026-07-05T06"], ["2026-07-01T00", "2026-07-02T00"]]);
-  assert.deepStrictEqual(L.sweep_slice("garbage", since).from, "2026-07-01T00:00:00.000Z");
-  assert.deepStrictEqual(L.sweep_slice("2026-06-01", since).from, "2026-07-01T00:00:00.000Z", "before the history start");
-  assert.deepStrictEqual(L.sweep_slice("2026-08-01", since).from, "2026-07-01T00:00:00.000Z", "a cursor past since wraps");
+  let prev = null;
+  const state = (s) => ({ sweep_next: s.next, sweep_end: s.end, sweep_passes: s.passes });
+  for (let i = 0; i < 6; i++) { const s = L.sweep_slice(prev, since); seen.push([s.from.slice(0, 13), s.to.slice(0, 13), s.passes]); prev = state(s); }
+  assert.deepStrictEqual(seen, [["2026-07-01T00", "2026-07-02T00", 0], ["2026-07-02T00", "2026-07-03T00", 0], ["2026-07-03T00", "2026-07-04T00", 0],
+    ["2026-07-04T00", "2026-07-05T00", 0], ["2026-07-05T00", "2026-07-05T06", 1], ["2026-07-01T00", "2026-07-02T00", 1]]);
+  for (const bad of [{ sweep_next: "garbage", sweep_end: since }, { sweep_next: "2026-06-01", sweep_end: since }, { sweep_next: "2026-09-31", sweep_end: "2026-12-01T00:00:00.000Z" },
+    { sweep_next: "2026-08-01", sweep_end: "not a time" }, { sweep_next: "2026-08-01" }, "2026-08-01", null]) {
+    assert.deepStrictEqual(L.sweep_slice(bad, "2026-12-05T06:00:00.000Z").from, "2026-07-01T00:00:00.000Z", JSON.stringify(bad));
+  }
+  assert.strictEqual(L.sweep_slice({ sweep_next: "2026-08-01", sweep_end: "2026-08-01T00:00:00.000Z", sweep_passes: 4 }, since).passes, 5, "a cursor at the end completes the pass");
   assert.strictEqual(L.sweep_slice(null, "2026-07-01T00:00:00.000Z"), null);
+});
+
+// Codex MRI round 4 P2-4: one successful continuous reconcile a day, time advancing. The end used to move with since,
+// so the cursor never wrapped and a July 1 group made visible after the first slice stayed missing.
+test("sweep with advancing time: daily and half-hourly runs both wrap, and a July 1 group is reached again", () => {
+  for (const [step_ms, runs] of [[864e5, 400], [1800e3, 400]]) {
+    let now = Date.parse("2026-12-29T12:00:00Z");
+    let prev = null;
+    let jul1 = 0, wraps = 0;
+    for (let i = 0; i < runs; i++) {
+      const since = new Date(now - 3 * 864e5).toISOString();
+      const s = L.sweep_slice(prev, since);
+      if (i > 0 && s.from === "2026-07-01T00:00:00.000Z") jul1++;
+      if (prev && s.passes > prev.sweep_passes) wraps++;
+      prev = { sweep_next: s.next, sweep_end: s.end, sweep_passes: s.passes };
+      now += step_ms;
+    }
+    assert.ok(jul1 >= 1 && wraps >= 1, `step ${step_ms}: July 1 revisited ${jul1}, passes ${wraps}`);
+  }
 });
 
 test("the continuous reconcile finds the late Dec 20 group (no captures row, min id 100 <= watermark 500) when the sweep reaches it", async () => {
@@ -359,6 +384,7 @@ test("the continuous reconcile finds the late Dec 20 group (no captures row, min
     const c = conn([[/FROM insight.philips_mri_captures/, []]]);
     c.oneOrNone = async (sql, p) => (p[0] === L.RECONCILE_JOB ? { last_run_status: "ok", last_run_started_at: "2026-12-27T00:00:00Z", last_run_stats: { sweep_next: cursor } }
       : p[0] === L.JOB ? { watermark_id: "500" } : null);
+    if (cursor) c.oneOrNone = ((f) => async (sql, p) => { const r = await f(sql, p); if (r && r.last_run_stats) r.last_run_stats.sweep_end = "2026-12-25T00:00:00.000Z"; return r; })(c.oneOrNone);
     c.any = async (sql, p) => (/GROUP BY system_id, capture_datetime/.test(sql) ? (p[2] && p[0] <= late.g.slice(0, 19) && late.g.slice(0, 19) < p[2] ? [late] : [])
       : /philips_mri_captures/.test(sql) ? [] : []);
     return c;
@@ -385,4 +411,33 @@ test("backfill: the groups count goes with every batch, so a resumed day keeps i
   c2.any = (sql, p) => (/FROM insight.philips_mri_captures/.test(sql) ? [{ system_id: "S", g: "2026-07-01T00:00:00.000000Z", rows_read: 1, max_id: "10" }] : any(sql, p));
   const r = await L.backfill(c2, { from: "2026-07-01", to: "2026-07-02", run_id: "r2", pause_ms: 0 });
   assert.deepStrictEqual([r.done_through, r.groups, r.groups_total], ["2026-07-01", 0, 1]);
+});
+
+// Codex MRI round 4 P2-6: the apply preflight, under with_lock, pins the generation; every write_job of that run is
+// conditional on it in its own transaction, so progress held in memory across a rollback + re-apply is not stamped
+// with the new generation.
+test("generation pin: with_lock + apply preflight pin it; a write under another generation throws and writes nothing", async () => {
+  const lockdb = (c) => ({ task: async (fn) => fn(Object.assign(c, { one: ((one) => async (sql, p) => (/advisory/.test(sql) ? { got: true, ok: true } : one(sql, p)))(c.one) })) });
+  const c = pf([]);
+  let seen = null;
+  await L.with_lock(lockdb(c), async (conn) => {
+    const pre = await L.preflight(conn, { mode: "apply" });
+    assert.strictEqual(pre.gen, GEN);
+    assert.deepStrictEqual({ ...L.PIN }, { active: true, gen: GEN });
+    // the database answers 0 rows: the generation moved since the preflight
+    conn.result = async (sql, p) => { seen = { sql, p }; return { rowCount: 0 }; };
+    await assert.rejects(L.write_job(conn, { job: L.BACKFILL_JOB, watermark_id: 5, run_id: "r", started_at: new Date(), status: "ok", stats: { done_through: "2026-07-02" } }),
+      (e) => e.message === L.STALE_GEN);
+    assert.match(seen.sql, /SELECT \$1, \$2, \$3, \$4, now\(\), \$5, \$6::jsonb \|\| jsonb_build_object\('gen', concat_ws[^]*WHERE concat_ws\('\.', to_regclass\('insight\.philips_mri_facts'\)::oid[^]*= \$7\s+ON CONFLICT/);
+    assert.strictEqual(seen.p[6], GEN);
+    conn.result = async () => ({ rowCount: 1 });
+    await L.write_job(conn, { job: L.BACKFILL_JOB, watermark_id: 5, run_id: "r", started_at: new Date(), status: "ok", stats: {} });
+  });
+  assert.deepStrictEqual({ ...L.PIN }, { active: false, gen: null }, "cleared when the lock is released");
+  // outside with_lock nothing is pinned: the read-only preflight and plain writes are unconditional
+  await L.preflight(pf([]), { mode: "apply" });
+  assert.strictEqual(L.PIN.gen, null);
+  // a failing body still clears it
+  await assert.rejects(L.with_lock(lockdb(pf([])), async (conn) => { await L.preflight(conn, { mode: "apply" }); throw new Error("body"); }), /body/);
+  assert.deepStrictEqual({ ...L.PIN }, { active: false, gen: null });
 });

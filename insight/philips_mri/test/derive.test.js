@@ -1,4 +1,6 @@
 "use strict";
+// 'system|day|dim|value' -> the tuple key (Codex MRI round 4 P2-2)
+const MK = (s) => require("../vocab").cell_key(...s.split("|"));
 // MRI-3 derive and its verifier, pure parts and a stubbed derive_step (plan §10). The SQL runs on a local PG14 in
 // ~/philips_mri_evidence/mri2/review1/pg/derive_apply.js.
 const test = require("node:test");
@@ -161,15 +163,29 @@ test("build_families refuses a severity dim outside the allow-lists (its text no
 test("verify_magnet report keys: an unreviewed dim or system id is redacted", () => {
   const VM = require("../verify_magnet");
   const MARK = "SYNTHETIC_MARKER_TEXT";
-  const r = VM.compare(new Map([[`SME00001|2026-12-01|${MARK}|1`, 1], [`S1 ${MARK}|2026-12-01|FLD_ON|`, 1]]), new Map([["SME00001|2026-12-01|MMU_pressure|0", 1]]));
+  const r = VM.compare(new Map([[MK(`SME00001|2026-12-01|${MARK}|1`), 1], [MK(`S1 ${MARK}|2026-12-01|FLD_ON|`), 1]]), new Map([[MK("SME00001|2026-12-01|MMU_pressure|0"), 1]]));
   assert.ok(r.diffs.length === 3 && !JSON.stringify(r).includes(MARK));
   assert.strictEqual(r.diffs.find((d) => d.key.startsWith("SME00001|2026-12-01|MMU")).key, "SME00001|2026-12-01|MMU_pressure|0");
+});
+
+// Codex MRI round 4 P2-2: two tuples that serialised alike ('S|2026-12-01' on 12-02, 'S' on 12-01 with dim
+// '2026-12-02|other') are two cells, each a difference
+test("magnet cells: a '|' in a system id or dim no longer makes two tuples one key", () => {
+  const VM = require("../verify_magnet");
+  const { cell_key } = require("../vocab");
+  const got = new Map([[cell_key("S|2026-12-01", "2026-12-02", "other", "1"), 1]]);
+  const want = new Map([[cell_key("S", "2026-12-01", "2026-12-02|other", "1"), 1]]);
+  const r = VM.compare(got, want);
+  assert.deepStrictEqual([r.cells, r.diffs.length], [2, 2]);
+  // the stored side's map, through verify_magnet's own reader
+  return VM.stored({ any: async () => [{ system_id: "S|2026-12-01", day: "2026-12-02", dim: "other", value: "1", n: "1" },
+    { system_id: "S", day: "2026-12-01", dim: "2026-12-02|other", value: "1", n: "1" }] }, "stt_magnet").then((m) => assert.strictEqual(m.size, 2));
 });
 
 // Codex MRI round 3 P2-1: an uppercase word is not a system id; the three reports share vocab.js's rule
 test("PROBEWORD as a system id is redacted in a self-test cell and a daily row; SME00001 is printed", () => {
   const VM = require("../verify_magnet");
-  const r = VM.compare(new Map([["PROBEWORD|2026-12-01|MMU_pressure|0", 1]]), new Map());
+  const r = VM.compare(new Map([[MK("PROBEWORD|2026-12-01|MMU_pressure|0"), 1]]), new Map());
   assert.ok(!JSON.stringify(r).includes("PROBEWORD"));
   assert.strictEqual(r.diffs[0].key, "<unreviewed>|2026-12-01|MMU_pressure|0");
   const row = (sys) => ({ system_id: sys, local_day: "2026-12-01", metric_key: "pmr.scan", dim: "started", n: "1" });

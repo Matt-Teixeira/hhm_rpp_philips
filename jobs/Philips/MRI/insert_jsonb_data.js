@@ -2,7 +2,7 @@ const { philips_re } = require("../../../parse/parsers");
 const insertJsonB = require("../../../processing/phil_mri_monitor_data/bulk_jsonb_insert");
 const { does_file_exist, getLastModifiedTime } = require("../../../util");
 const { push_file_dt_queue } = require("../../../redis/redisHelpers");
-const { last_anchor_line } = require("../../../data_acquisition/Philips_MRI_Monitor");
+const safe_error = require("../../../util/safe_error");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -62,8 +62,6 @@ async function phil_mri_monitor(System, directory) {
 
       await addLogEvent(I, System.run_log, "phil_mri_monitor", det, note, null);
       //if (file.file_name === "monitor_System_TempTechRoom.dat") {
-      let file_data;
-
       // Remove .dat from file. EX: "monitor_magnet_quench.dat"
       const fileName = file.file_name.split(".")[0];
 
@@ -76,24 +74,20 @@ async function phil_mri_monitor(System, directory) {
         continue;
       }
 
-      // null if redis cache non-existent i.e., new system. Pull all data.
+      // { text, line, pos } (data_acquisition/monitor_read.js). null cache: a new system, read the whole file.
+      let read;
       if (cached === null) {
-        file_data = await System.get_all_monitor_data(complete_file_path);
+        read = await System.get_all_monitor_data(complete_file_path);
       } else {
-        file_data = await System.get_monitor_delta(
-          complete_file_path,
-          cached.anchor,
-          cached.line
-        );
+        read = await System.get_monitor_delta(complete_file_path, cached);
 
-        // null: the cached anchor was found and nothing follows it (a missing anchor reads the whole file, and a
-        // read failure is undefined: Codex MRI-1-2 P2.10). The cache stays as it is (Codex MRI round 2 P2.5): it used
-        // to be re-set from a fresh `tail -1`, which cached a line appended since the read, unread.
-        if (file_data === null) continue;
+        // null: nothing follows the cached line (a missing one reads the whole file, and a read failure is
+        // undefined: Codex MRI-1-2 P2.10). The cache stays as it is (Codex MRI round 2 P2.5).
+        if (read === null) continue;
       }
 
       // The file could not be read: the pointer stays, the next capture retries.
-      if (file_data === undefined) {
+      if (read === undefined) {
         note.message = "File could not be read; the pointer stays";
         await addLogEvent(
           W,
@@ -105,6 +99,7 @@ async function phil_mri_monitor(System, directory) {
         );
         continue;
       }
+      const file_data = read.text;
 
       const matches = file_data.matchAll(
         philips_re.mri.monitor[file.parsers[0]]
@@ -130,9 +125,9 @@ async function phil_mri_monitor(System, directory) {
         if (!match.groups.host_time) match.groups.host_time = "00:00:01";
         jsonData[fileName].push({ ...match.groups });
       }
-      // The line to cache once the rows are stored: the last one of THIS read (P2.5), not the file's tail later.
-      const anchor_line = last_anchor_line(file_data);
-      if (anchor_line !== null) redis_cache.push({ file_name: file.file_name, line: anchor_line });
+      // The line to cache once the rows are stored: the last one of THIS read (P2.5), not the file's tail later, with
+      // the byte position just after it (Codex MRI round 4 P2.7).
+      if (read.line !== null) redis_cache.push({ file_name: file.file_name, line: read.line, pos: read.pos });
       //await System.get_last_monitor_line(complete_file_path, file.file_name);
     }
 
@@ -159,8 +154,8 @@ async function phil_mri_monitor(System, directory) {
       job_id: System.job_id,
       sme: System.sme
     };
-    console.log(error);
-    await addLogEvent(E, System.run_log, "phil_mri_monitor", cat, note, error);
+    // safe_error only (Codex MRI round 4 P1.1): an error here can carry device text
+    await addLogEvent(E, System.run_log, "phil_mri_monitor", cat, note, safe_error(error, "phil_mri_monitor"));
   }
 }
 

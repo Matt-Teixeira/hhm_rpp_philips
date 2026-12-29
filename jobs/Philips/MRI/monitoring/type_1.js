@@ -4,6 +4,7 @@ const {
   update_jsonb_state
 } = require("../../../../util/phil_mri_monitor_helpers");
 const [addLogEvent] = require("../../../../utils/logger/log");
+const safe_error = require("../../../../util/safe_error");
 const {
   type: { I, W, E },
   tag: { cal, cat, det }
@@ -44,15 +45,15 @@ async function type_1(System, directory) {
 
       if (successful_agg) {
         // the last line of the read that produced the stored rows (Codex MRI round 2 P2.5)
-        for (const c of redis_cache) await System.update_redis_monitor_line(c.file_name, c.line);
+        for (const c of redis_cache) await System.update_redis_monitor_line(c.file_name, c.line, c.pos);
         await update_jsonb_state(System.run_log, System.sysConfigData.id, [
           date
         ]);
       }
     }
   } catch (error) {
-    console.log(error);
-    await addLogEvent(I, System.run_log, "type_1", cat, note, error);
+    // safe_error only (Codex MRI round 4 P1.1): an error here can carry device text
+    await addLogEvent(I, System.run_log, "type_1", cat, note, safe_error(error, "type_1"));
   }
 }
 

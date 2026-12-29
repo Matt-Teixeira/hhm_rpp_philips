@@ -122,12 +122,11 @@ function args(argv, now = new Date()) {
 
 const ro_tx = (pgp) => ({ mode: new pgp.txMode.TransactionMode({ tiLevel: pgp.txMode.isolationLevel.repeatableRead, readOnly: true }) });
 
-// cells 'system|day|metric|dim' -> { metric: n }. The metric by position is only a guess when a system id holds '|',
-// so it is printed redacted (Codex MRI round 3 P2-1).
+// cells (tuple keys) -> { metric: n }, the metric printed redacted (Codex MRI round 3 P2-1, round 4 P2-2)
 function by_metric(cells) {
-  const { safe_metric } = require("./vocab");
+  const { safe_metric, cell_parts } = require("./vocab");
   const by = {};
-  for (const [k, v] of cells) { const m = safe_metric(String(k).split("|")[2]); by[m] = (by[m] || 0) + v.n; }
+  for (const [k, v] of cells) { const m = safe_metric(cell_parts(k)[2]); by[m] = (by[m] || 0) + v.n; }
   return by;
 }
 
@@ -202,7 +201,9 @@ async function main(argv) {
   const a = args(argv);
   const { connect, pgp } = require("../db");
   const { safe_message } = require("../philips_cv/safe_error");
-  const print = (x) => process.stdout.write(JSON.stringify(x, null, 1) + "\n");
+  // the printed copy: every system id through vocab.js's rule (Codex MRI round 4 P2-3)
+  const { redact_out } = require("./vocab");
+  const print = (x) => process.stdout.write(JSON.stringify(redact_out(x), null, 1) + "\n");
   const log = (m) => process.stderr.write(m + "\n");
   try {
     if (a.cmd === "derive-verify") {

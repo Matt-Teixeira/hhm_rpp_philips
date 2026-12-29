@@ -18,6 +18,7 @@ const { pgp } = require("../db");
 const { RULE_VERSION, REGISTRY, NEEDLES, QUOTES, SEVERE_TYPES, ET_SQL } = require("./rules");
 const { build_group, new_skipped, HISTORY_START, PART_END } = require("./extract");
 const { record_pending } = require("./pending");
+const { cell_key } = require("./vocab");
 
 const JOB = "philips_mri_extract";
 const RECONCILE_JOB = "philips_mri_reconcile"; // job_state row: when the last continuous reconcile --apply ran (P2-8)
@@ -214,6 +215,9 @@ async function preflight(c, { mode, sources = [SRC] }) {
     if (!who.has_013) throw new Error(`refusing: schema version ${v.v} but insight.philips_mri_facts is missing`);
     out.schema_version = v.v;
     const stale = await stale_checkpoints(c);
+    // the generation every checkpoint of this run must be written under (Codex MRI round 4 P2-6; write_job)
+    out.gen = stale.gen;
+    if (PIN.active) PIN.gen = stale.gen;
     if (stale.length) throw new Error(`refusing: ${stale.join("; ")} (013 rolled back and re-applied?): delete every philips_mri_* job_state row, then start again from the backfill (plan §9.7)`);
   }
   if (who.has_013) {
@@ -236,7 +240,7 @@ async function preflight(c, { mode, sources = [SRC] }) {
 //               legitimately stored nothing (all rows skipped, empty days, the hand-over's watermark) claims nothing,
 //               so it is not refused: the round-2 test (a positive watermark with empty tables) refused those.
 // The derive row (pending days: a request to recompute, never a reason to skip a source row) and the manual
-// reconcile row (never a checkpoint) are not checked. -> [reasons] (empty: consistent)
+// reconcile row (never a checkpoint) are not checked. -> [reasons] (empty: consistent), with .gen the current generation
 const CHECKPOINT_JOBS = () => [JOB, BACKFILL_JOB, RECONCILE_JOB, "philips_mri_rmmu_magnet", "philips_mri_stt_magnet"];
 async function stale_checkpoints(c) {
   const r = await c.one(`SELECT ${GEN_SQL} AS gen,
@@ -247,6 +251,7 @@ async function stale_checkpoints(c) {
       coalesce(last_run_stats ->> 'groups_total', '0') AS groups_total, coalesce(last_run_stats ->> 'facts_total', '0') AS facts_total
     FROM insight.job_state WHERE job_name = ANY($1) ORDER BY job_name`, [CHECKPOINT_JOBS()]);
   const out = [];
+  out.gen = r.gen; // the current generation (preflight pins it)
   const facts_of = { philips_mri_rmmu_magnet: r.any_rmmu, philips_mri_stt_magnet: r.any_stt };
   for (const j of rows) {
     if (j.gen !== r.gen) out.push(`${j.job_name} was written under ${j.gen ? "another" : "no"} schema generation`);
@@ -264,13 +269,27 @@ async function read_job(c, job = JOB) {
 const GEN_TABLES = ["philips_mri_facts", "philips_mri_tallies", "philips_mri_captures", "philips_mri_magnet_facts"];
 const GEN_SQL = `concat_ws('.', ${GEN_TABLES.map((t) => `to_regclass('insight.${t}')::oid`).join(", ")})`;
 
+// The generation pin (Codex MRI round 4 P2-6). A writer holds progress in memory between transactions (the backfill's
+// covered days, a magnet replay): if 013 were rolled back and re-applied between two of them, its next checkpoint
+// would stamp the NEW generation on progress whose rows are gone, and the next preflight would accept it. So the
+// apply preflight, run under with_lock, pins the generation it checked, and every write_job of that run is
+// conditional on it, in the same transaction as the rows: on a mismatch nothing is written and the transaction
+// (rows included) rolls back. Error checkpoints go through write_job too. Outside with_lock (tests, read-only
+// paths) nothing is pinned and write_job stamps the current generation as before.
+const PIN = { active: false, gen: null };
+const STALE_GEN = "refusing: the insight schema generation changed since this run's preflight (013 rolled back or re-applied while it ran); nothing written (plan §9.7)";
+
 async function write_job(c, { watermark_id, run_id, started_at, status, stats, job = JOB }) {
-  await c.none(`INSERT INTO insight.job_state (job_name, watermark_id, last_run_id, last_run_started_at, last_run_finished_at, last_run_status, last_run_stats, updated_at)
-                VALUES ($1, $2, $3, $4, now(), $5, $6::jsonb || jsonb_build_object('gen', ${GEN_SQL}), now())
+  const p = [job, watermark_id, run_id, started_at, status, JSON.stringify(stats)];
+  const pinned = PIN.gen !== null;
+  if (pinned) p.push(PIN.gen);
+  const r = await c[pinned ? "result" : "none"](`INSERT INTO insight.job_state (job_name, watermark_id, last_run_id, last_run_started_at, last_run_finished_at, last_run_status, last_run_stats, updated_at)
+                SELECT $1, $2, $3, $4, now(), $5, $6::jsonb || jsonb_build_object('gen', ${GEN_SQL}), now()${pinned ? `
+                WHERE ${GEN_SQL} = $7` : ""}
                 ON CONFLICT (job_name) DO UPDATE SET watermark_id = EXCLUDED.watermark_id, last_run_id = EXCLUDED.last_run_id,
                   last_run_started_at = EXCLUDED.last_run_started_at, last_run_finished_at = now(), last_run_status = EXCLUDED.last_run_status,
-                  last_run_stats = EXCLUDED.last_run_stats, updated_at = now()`,
-  [job, watermark_id, run_id, started_at, status, JSON.stringify(stats)]);
+                  last_run_stats = EXCLUDED.last_run_stats, updated_at = now()`, p);
+  if (pinned && r.rowCount !== 1) throw new Error(STALE_GEN);
 }
 
 async function totals_of(c, listed) {
@@ -282,7 +301,11 @@ async function with_lock(db, fn) {
   return db.task(async (conn) => {
     const a = await conn.one("SELECT pg_try_advisory_lock(hashtext($1)) AS got", [LOCK_KEY]);
     if (!a.got) return { skipped: "another Philips MRI extract holds the lock" };
-    try { return await fn(conn); } finally { await conn.one("SELECT pg_advisory_unlock(hashtext($1)) AS ok", [LOCK_KEY]); }
+    Object.assign(PIN, { active: true, gen: null }); // the preflight inside fn pins the generation (write_job)
+    try { return await fn(conn); } finally {
+      Object.assign(PIN, { active: false, gen: null });
+      await conn.one("SELECT pg_advisory_unlock(hashtext($1)) AS ok", [LOCK_KEY]);
+    }
   });
 }
 
@@ -352,20 +375,42 @@ async function extract_step(conn, { run_id, started_at = new Date(), system = nu
 //   nothing enforces (the job sets capture_datetime before it reads the file, a delayed producer can commit later,
 //   a restored partition brings back old ids; a group exactly FRESH_MS old at its scan has no fresh_from). So each
 //   continuous run also re-checks one slice of SWEEP_DAYS capture days, from a cursor (stats.sweep_next) that walks
-//   from HISTORY_START up to `since` and wraps. Every group below `since` is re-checked once per pass: a pass is
-//   (days from HISTORY_START to now) / SWEEP_DAYS runs. A group with no captures row and min id at or below the
+//   from HISTORY_START up to the PASS END and wraps. A group with no captures row and min id at or below the
 //   watermark is exactly what it finds (below).
+// The pass end (Codex MRI round 4 P2-4) is pinned when a pass starts (stats.sweep_end = that run's `since`) and held
+//   until the cursor reaches it. It used to be each run's own `since`, which moves forward with time: at one run a
+//   day the cursor and the end both moved a day, the cursor never caught up and never wrapped, and an early late
+//   group stayed missing. Now a pass is (pass end - HISTORY_START) / SWEEP_DAYS successful runs whatever the cadence;
+//   days after the pinned end are in the next pass (and in the recent window while they are recent). The number of
+//   completed passes is kept (stats.sweep_passes) for the stage to monitor. At the stage's half-hourly cadence a
+//   pass is ~180 runs (~4 days); MRI-5 measures the slice query before SWEEP_DAYS is raised.
 const SWEEP_DAYS = 1;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-// -> { from, to, next } for the slice to re-check, or null (nothing below `since`)
-function sweep_slice(cursor, since_iso, sweep_days = SWEEP_DAYS) {
-  const from = typeof cursor === "string" && DAY_RE.test(cursor) && cursor >= HISTORY_START ? cursor : HISTORY_START;
+// a calendar day (2026-09-31 is not one: Date would roll it to 10-01)
+const valid_day = (d) => typeof d === "string" && DAY_RE.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+const valid_ts = (t) => typeof t === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(t) && !Number.isNaN(Date.parse(t));
+// prev: the last successful continuous reconcile's stats ({ sweep_next, sweep_end, sweep_passes }) or null.
+// -> { from, to, next, end, passes } for the slice to re-check (end: the pinned pass end; next: the cursor after this
+//    slice, HISTORY_START once the pass is done, end then null so the next run pins a new one; passes: completed
+//    passes), or null (nothing below `since`)
+function sweep_slice(prev, since_iso, sweep_days = SWEEP_DAYS) {
+  const p = prev && typeof prev === "object" ? prev : {};
   const since = Date.parse(since_iso);
-  const lo = Date.parse(`${from}T00:00:00Z`);
-  if (!(lo < since)) return from === HISTORY_START ? null : sweep_slice(HISTORY_START, since_iso, sweep_days);
-  const hi = Math.min(lo + sweep_days * 864e5, since);
-  return { from: new Date(lo).toISOString(), to: new Date(hi).toISOString(), next: hi >= since ? HISTORY_START : new Date(hi).toISOString().slice(0, 10) };
+  const start = Date.parse(`${HISTORY_START}T00:00:00Z`);
+  if (!(start < since)) return null;
+  let passes = Number.isSafeInteger(p.sweep_passes) && p.sweep_passes >= 0 ? p.sweep_passes : 0;
+  let end = valid_ts(p.sweep_end) ? Math.min(Date.parse(p.sweep_end), since) : null;
+  let lo = valid_day(p.sweep_next) && p.sweep_next >= HISTORY_START ? Date.parse(`${p.sweep_next}T00:00:00Z`) : start;
+  if (end === null || !(end > start)) { end = since; lo = start; } // a new pass (or an unusable state): pin it now
+  else if (!(lo < end)) { end = since; lo = start; passes += 1; } // a cursor at or past the end: that pass is done
+  const hi = Math.min(lo + sweep_days * 864e5, end);
+  const done = hi >= end;
+  return { from: new Date(lo).toISOString(), to: new Date(hi).toISOString(), next: done ? HISTORY_START : new Date(hi).toISOString().slice(0, 10),
+    end: done ? null : new Date(end).toISOString(), passes: done ? passes + 1 : passes };
 }
+
+// the continuous row's sweep fields (sweep: the slice re-checked; the cursor, pinned end and completed passes)
+const sweep_state = (s) => ({ sweep: s ? { from: s.from, to: s.to } : null, sweep_next: s ? s.next : HISTORY_START, sweep_end: s ? s.end : null, sweep_passes: s ? s.passes : 0 });
 
 function reconcile_since(now, days, last_ok_started_at, from = null, fresh_from = null) {
   if (from) return new Date(from).toISOString();
@@ -382,7 +427,7 @@ async function reconcile_plan(c, { days = 3, system = null, from = null, now = n
   const fresh_from = (bf && bf.last_run_stats && bf.last_run_stats.fresh_from) || null;
   const since = reconcile_since(now, days, last_ok, from, fresh_from);
   const src = await c.any(RECENT_GROUPS_SQL, [since, system, null]);
-  const sweep = from ? null : sweep_slice(rj && rj.last_run_status === "ok" && rj.last_run_stats ? rj.last_run_stats.sweep_next : null, since, sweep_days);
+  const sweep = from ? null : sweep_slice(rj && rj.last_run_status === "ok" ? rj.last_run_stats : null, since, sweep_days);
   if (sweep) src.push(...(await c.any(RECENT_GROUPS_SQL, [sweep.from, system, sweep.to]))); // [from, to) lies below since: no overlap
   const job = await read_job(c);
   const W = job ? Number(job.watermark_id) : 0;
@@ -410,7 +455,7 @@ async function reconcile_apply(conn, { from = null, run_id, started_at = new Dat
   }
   // written only after a clean run
   await conn.tx((t) => write_job(t, { job: from ? RECONCILE_MANUAL_JOB : RECONCILE_JOB, watermark_id: 0, run_id, started_at, status: "ok",
-    stats: { since: plan.since, basis: plan.basis, differ: plan.differ.length, ...(from ? {} : { sweep: plan.sweep, sweep_next: plan.sweep ? plan.sweep.next : HISTORY_START }) } }));
+    stats: { since: plan.since, basis: plan.basis, differ: plan.differ.length, ...(from ? {} : sweep_state(plan.sweep)) } }));
   return out;
 }
 
@@ -538,7 +583,7 @@ async function backfill_status(c, { from, to }) {
 
 // ---------------------------------------------------------------- dry run
 // READ-ONLY: extract the groups captured in [from, to) as if nothing were extracted, in memory.
-// -> cells: Map 'system|day|metric|dim' -> { n, max } (facts and tallies), plus stats.
+// -> cells: Map cell_key(system, day, metric, dim) -> { n, max } (facts and tallies), plus stats.
 async function run_dry(c, { from, to, system = null, log = () => {} }) {
   const listed = await c.any(LIST_RANGE_SQL, [from, to, system]);
   const totals = await totals_of(c, listed);
@@ -549,8 +594,8 @@ async function run_dry(c, { from, to, system = null, log = () => {} }) {
   const cells = new Map();
   const bump = (k, v) => { const x = cells.get(k) || { n: 0, max: null }; x.n += 1 * (v.n || 1); if (v.value != null) x.max = x.max == null ? v.value : Math.max(x.max, v.value); cells.set(k, x); };
   for (const b of store.groups.values()) {
-    for (const f of b.facts) bump(`${f.system_id}|${f.host_local.slice(0, 10)}|${f.metric_key}|${f.dim}`, { n: 1, value: f.value_num });
-    for (const x of b.tallies) bump(`${x.system_id}|${x.local_day}|${x.metric_key}|${x.dim}`, { n: x.n });
+    for (const f of b.facts) bump(cell_key(f.system_id, f.host_local.slice(0, 10), f.metric_key, f.dim), { n: 1, value: f.value_num });
+    for (const x of b.tallies) bump(cell_key(x.system_id, x.local_day, x.metric_key, x.dim), { n: x.n });
   }
   const groups = [...store.groups.values()];
   return { plan: { groups: listed.length, batches: plan.batches.length }, stats, cells, groups, captures: groups.map((b) => b.capture) };
@@ -559,6 +604,6 @@ async function run_dry(c, { from, to, system = null, log = () => {} }) {
 module.exports = {
   extract_step, reconcile_plan, reconcile_since, reconcile_apply, run_dry, rr_tx, RECONCILE_JOB, RECONCILE_MANUAL_JOB, stale_checkpoints,
   backfill, backfill_days, backfill_refusal, backfill_status, FRESH_MS, set_start_watermark, start_watermark_plan, BACKFILL_JOB, BACKFILL_ROWS, next_day, process_batch, plan_batches, final_watermark, preflight, catalog_diff, read_job, write_job,
-  db_store, mem_store, new_stats, with_lock, gkey, read_group, totals_of, sweep_slice, SWEEP_DAYS, GEN_SQL, CHECKPOINT_JOBS,
+  db_store, mem_store, new_stats, with_lock, gkey, read_group, totals_of, sweep_slice, SWEEP_DAYS, GEN_SQL, CHECKPOINT_JOBS, PIN, STALE_GEN,
   JOB, LOCK_KEY, BATCH_ROWS, MIN_SCHEMA_VERSION, LIST_SQL, LIST_RANGE_SQL, TOTALS_SQL, RECENT_GROUPS_SQL, AGG_SQL, ROWS_SQL, FACT_CS, TALLY_CS,
 };

@@ -20,7 +20,7 @@
 // only: what a difference prints, never what is compared).
 // Output: counts, system ids, metric keys, closed dims, capture times and source ids only.
 const SUBSYSTEMS = require("./allow_subsystems");
-const { redact_cell_key, safe_system, safe_capture, safe_source_id } = require("./vocab");
+const { redact_cell_key, safe_system, safe_capture, safe_source_id, cell_key, cell_parts } = require("./vocab");
 
 const HISTORY_START = "2026-07-01"; // migration 013's first facts partition
 const PART_END = "2029-01-01";      // the end of 013's partitions
@@ -126,26 +126,26 @@ const SEV_ET = Object.freeze({ "pmr.error": "E", "pmr.warning": "W", "pmr.fatal"
 const isSev = (m) => Object.prototype.hasOwnProperty.call(SEV_ET, m);
 const KNOWN = new Set(["pmr.trace", ...NAMED.map((r) => r.metric)]);
 
-// -> { cells: Map 'system|day|metric|dim' -> { n, max }, members: [SEV_MEMBERS_SQL rows] (only with members: true, the
+// -> { cells: Map cell_key(system, day, metric, dim) -> { n, max }, members: [SEV_MEMBERS_SQL rows] (only with members: true, the
 // dry run; the stored check compares in SQL) }
 async function expected(c, { from, to, system = null, members = false }) {
   const p = [from, to, system, [...SUBSYSTEMS]];
   const cells = new Map();
   const put = (k, n, max = null) => { if (Number(n) > 0) cells.set(k, { n: Number(n), max: max === null || max === undefined ? null : Number(max) }); };
-  for (const r of await c.any(NAMED_SQL, p)) for (const x of NAMED) put(`${r.system_id}|${r.day}|${x.metric}|${x.dim}`, r[`n${x.k}`], x.shape ? r[`m${x.k}`] : null);
-  for (const r of await c.any(TRACE_SQL, p)) put(`${r.system_id}|${r.day}|pmr.trace|${r.et}|${r.sub}`, r.n);
+  for (const r of await c.any(NAMED_SQL, p)) for (const x of NAMED) put(cell_key(r.system_id, r.day, x.metric, x.dim), r[`n${x.k}`], x.shape ? r[`m${x.k}`] : null);
+  for (const r of await c.any(TRACE_SQL, p)) put(cell_key(r.system_id, r.day, "pmr.trace", `${r.et}|${r.sub}`), r.n);
   return { cells, members: members ? await c.any(SEV_MEMBERS_SQL, p) : null };
 }
 
-// got: Map 'system|day|metric|dim' -> { n, max } (the extract's); want: expected().cells. Every key of both sides:
-// severity keys go to the severity check (their family split counted as unverified), a metric verify does not know
-// is a difference. Keys in the report are redacted (vocab.js).
+// got: Map cell_key(system, day, metric, dim) -> { n, max } (the extract's); want: expected().cells. Every key of both
+// sides: severity keys go to the severity check (their family split counted as unverified), a metric verify does not
+// know is a difference. The metric is the tuple's own (Codex MRI round 4 P2-2). Keys in the report are redacted.
 function compare(got, want) {
   const diffs = [];
   const unverified = { severity_family_facts: 0 };
   const keys = new Set(want.keys());
   for (const [k, v] of got) {
-    const m = k.split("|")[2];
+    const m = cell_parts(k)[2];
     if (isSev(m)) { unverified.severity_family_facts += v.n; continue; }
     if (!KNOWN.has(m)) { diffs.push({ key: redact_cell_key(k), extract: v, sql: null, why: "metric not verified" }); continue; }
     keys.add(k);
@@ -193,10 +193,10 @@ async function stored(c, { from, to, system = null }) {
   const cells = new Map();
   const add = (k, n, max) => { const x = cells.get(k) || { n: 0, max: null }; x.n += Number(n); if (max !== null) x.max = x.max === null ? Number(max) : Math.max(x.max, Number(max)); cells.set(k, x); };
   for (const r of await c.any(`SELECT system_id, host_local::date::text AS day, metric_key, dim, count(*)::bigint AS n, max(value_num) AS max
-                               FROM insight.philips_mri_facts ${W} GROUP BY 1, 2, 3, 4`, p)) add(`${r.system_id}|${r.day}|${r.metric_key}|${r.dim}`, r.n, r.max);
+                               FROM insight.philips_mri_facts ${W} GROUP BY 1, 2, 3, 4`, p)) add(cell_key(r.system_id, r.day, r.metric_key, r.dim), r.n, r.max);
   for (const r of await c.any(`SELECT system_id, local_day::text AS day, metric_key, dim, sum(n)::bigint AS n FROM insight.philips_mri_tallies
                                WHERE capture_datetime >= $1::timestamptz AND capture_datetime < $2::timestamptz AND ($3::text IS NULL OR system_id = $3)
-                               GROUP BY 1, 2, 3, 4`, p)) add(`${r.system_id}|${r.day}|${r.metric_key}|${r.dim}`, r.n, null);
+                               GROUP BY 1, 2, 3, 4`, p)) add(cell_key(r.system_id, r.day, r.metric_key, r.dim), r.n, null);
   const g = await c.one(`SELECT count(*)::int AS n FROM insight.philips_mri_captures
     WHERE capture_datetime >= $1::timestamptz AND capture_datetime < $2::timestamptz AND ($3::text IS NULL OR system_id = $3)`, p);
   const sv = await c.one(SEV_STORED_SQL, [from, to, system, [...SUBSYSTEMS]]);

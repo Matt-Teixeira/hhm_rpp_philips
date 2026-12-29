@@ -12,11 +12,24 @@ function stub(rel, exports) {
   require.cache[id] = { id, filename: id, loaded: true, exports };
 }
 const cached = [];
-stub("redis/philips_monitoring.js", { getRedisLine: async () => null, updateRedisLine: async (sme, file, line) => { cached.push({ file, line }); } });
+const store = new Map(); // the end-to-end test's Redis
+stub("redis/philips_monitoring.js", {
+  getRedisLine: async (sme, file, run_log, with_mark) => {
+    const line = store.has(`${sme}.${file}`) ? store.get(`${sme}.${file}`) : null;
+    return with_mark ? { line, mark: store.get(`${sme}.${file}.pos`) || null } : line;
+  },
+  updateRedisLine: async (sme, file, line, run_log, mark) => {
+    cached.push({ file, line, pos: mark ? mark.pos : null });
+    store.set(`${sme}.${file}`, line);
+    if (mark) store.set(`${sme}.${file}.pos`, mark); else store.delete(`${sme}.${file}.pos`);
+    return true;
+  },
+});
 stub("redis/redisHelpers.js", { push_file_dt_queue: async () => {} });
 stub("utils/logger/log.js", [async () => {}]);
 stub("util/index.js", { does_file_exist: async () => true, getLastModifiedTime: async () => new Date("2026-12-28T00:00:00Z") });
-stub("processing/phil_mri_monitor_data/bulk_jsonb_insert.js", async () => "2026-12-28");
+const inserted = [];
+stub("processing/phil_mri_monitor_data/bulk_jsonb_insert.js", async (job, run_log, [sme, json]) => { inserted.push(json); return "2026-12-28"; });
 let agg_ok = true;
 stub("jobs/Philips/MRI/insert_display_data.js", async () => agg_ok);
 stub("util/phil_mri_monitor_helpers.js", { update_jsonb_state: async () => {} });
@@ -30,12 +43,15 @@ const FILE = { file_name: "monitor_Spikes_NoisePower.dat", parsers: ["monitor_Sp
 
 // delta: what get_monitor_delta returns; appended: a line written after the read (no later lookup may cache it)
 const reads = [];
+// a read as monitor_read.js returns it (pos: a stand-in position after the read's last line)
+const as_read = (text) => (typeof text === "string" ? { text, line: Monitor.last_anchor_line(text), pos: 4000 + text.length } : text);
+const CACHE = { anchor: "2026-12-09\t21:00:00", line: L("21:00:00", 0), mark: { pos: 120 } };
 function system(delta, appended, ...rest) { // eslint-disable-line no-unused-vars
-  const cache = rest.length ? rest[0] : { anchor: "2026-12-09\t21:00:00", line: L("21:00:00", 0) }; // undefined = a failed read
+  const cache = rest.length ? rest[0] : CACHE; // undefined = a failed read
   const m = new Monitor("job", { id: "SME00000", debian_server_path: "/x", monitoring_config: [] }, "run");
   m.get_redis_line = async (file, with_line) => (with_line || cache === null || cache === undefined ? cache : cache.anchor);
-  m.get_monitor_delta = async (p, anchor, line) => { reads.push({ kind: "delta", anchor, line }); return delta; };
-  m.get_all_monitor_data = async () => { reads.push({ kind: "all" }); return delta; };
+  m.get_monitor_delta = async (p, c) => { reads.push({ kind: "delta", cached: c }); return as_read(delta); };
+  m.get_all_monitor_data = async () => { reads.push({ kind: "all" }); return as_read(delta); };
   return m;
 }
 
@@ -48,7 +64,8 @@ test("an empty delta (anchor found, nothing after it) leaves the cache as it is"
 test("after a stored read the cache is that read's last line, not a line appended since", async () => {
   cached.length = 0; agg_ok = true;
   await type_1(system(`${L("21:01:00", 1)}\n${L("21:02:00", 2)}\n`, L("21:03:00", 3)), [FILE]);
-  assert.deepStrictEqual(cached, [{ file: FILE.file_name, line: L("21:02:00", 2) }]);
+  const text = `${L("21:01:00", 1)}\n${L("21:02:00", 2)}\n`;
+  assert.deepStrictEqual(cached, [{ file: FILE.file_name, line: L("21:02:00", 2), pos: 4000 + text.length }]);
 });
 
 test("a failed aggregation caches nothing (the next capture reads the same lines)", async () => {
@@ -57,10 +74,16 @@ test("a failed aggregation caches nothing (the next capture reads the same lines
   assert.deepStrictEqual(cached, []);
 });
 
-test("the delta gets the cached anchor and the cached line (Codex MRI round 3 P2.5)", async () => {
+test("the delta gets the whole cache: anchor, line and position mark (Codex MRI round 4 P2.7)", async () => {
   cached.length = 0; reads.length = 0; agg_ok = true;
   await type_1(system(`${L("21:01:00", 1)}\n`, null), [FILE]);
-  assert.deepStrictEqual(reads, [{ kind: "delta", anchor: "2026-12-09\t21:00:00", line: L("21:00:00", 0) }]);
+  assert.deepStrictEqual(reads, [{ kind: "delta", cached: CACHE }]);
+});
+
+test("a read with no line carrying a device time caches nothing", async () => {
+  cached.length = 0; agg_ok = true;
+  await type_1(system("no time here\n", null), [FILE]);
+  assert.deepStrictEqual(cached, []);
 });
 
 test("a cache that could not be read: that file is skipped (not read whole, not cached); later files are still read", async () => {
@@ -71,8 +94,35 @@ test("a cache that could not be read: that file is skipped (not read whole, not 
   // two files: the first one's cache read fails, the second is read and cached
   const FILE2 = { ...FILE, file_name: "monitor_Spikes_NoisePower_2.dat" };
   const m = system(`${L("21:01:00", 1)}\n`, null);
-  m.get_redis_line = async (file, with_line) => (file.file_name === FILE.file_name ? undefined : { anchor: "2026-12-09\t21:00:00", line: L("21:00:00", 0) });
+  m.get_redis_line = async (file, with_line) => (file.file_name === FILE.file_name ? undefined : CACHE);
   await type_1(m, [FILE, FILE2]);
   assert.deepStrictEqual(reads.map((r) => r.kind), ["delta"]);
   assert.deepStrictEqual(cached.map((c) => c.file), [FILE2.file_name]);
+});
+
+test("end to end: real reads and the real parser over appends that repeat the cached reading (Codex MRI round 4 P2.7)", async () => {
+  const fs = require("fs");
+  const os = require("os");
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "pmr-e2e-"));
+  fs.mkdirSync(path.join(base, "monitoring"));
+  const f = path.join(base, "monitoring", FILE.file_name);
+  const N = (hms, v) => `2026-12-09${T}${hms}${T}${v}`;
+  store.clear(); inserted.length = 0; cached.length = 0; agg_ok = true;
+  const m = new Monitor("job", { id: "SME00000", debian_server_path: base, monitoring_config: [] }, "run");
+  const cycles = [
+    [N("21:00:00", 1), N("21:00:00", 1)],
+    [N("21:00:00", 2), N("21:00:00", 1), N("21:00:01", 3)],
+    [],
+    [N("21:00:01", 3), N("21:00:01", 3)],
+    [N("21:00:02", 4)],
+  ];
+  const all = [];
+  for (const c of cycles) {
+    if (c.length) fs.appendFileSync(f, c.join("\n") + "\n");
+    all.push(...c);
+    await type_1(m, [FILE]);
+  }
+  const values = inserted.flatMap((j) => j.monitor_Spikes_NoisePower.map((r) => `${r.host_time}=${r.avg_noise_power_per_samp}`));
+  assert.deepStrictEqual(values, all.map((l) => { const [, t, v] = l.split(T); return `${t}=${v}`; }));
+  assert.strictEqual(store.get(`SME00000.${FILE.file_name}.pos`).pos, fs.statSync(f).size);
 });

@@ -47,6 +47,14 @@ async function phil_rmmu_history(System) {
     // Get cached last file in directory from Redis
     await System.get_last_file_parsed("last_rmmu_file");
 
+    // undefined: the Redis read failed (logged by the helper). Selecting from it would start at the first file
+    // (indexOf(undefined) + 1 = 0) and replay every one: stop (Codex MRI round 4 P2.8).
+    if (System.last_file_parsed === undefined) {
+      note.message = "Cached file name could not be read; nothing read this capture";
+      await System.addLogEvent(System.E, System.run_log, "phil_rmmu_history", System.cat, note, null);
+      return;
+    }
+
     // Set last file in rmmu directory
     System.update_files_to_process();
 

@@ -33,22 +33,24 @@ const SQL = {
 const STORED_SQL = `SELECT system_id, host_local::date::text AS day, dim, coalesce(value_num::int::text, '') AS value, count(*)::bigint AS n
   FROM insight.philips_mri_magnet_facts WHERE source = $1 GROUP BY 1, 2, 3, 4`;
 
-const to_map = (rows) => new Map(rows.map((r) => [`${r.system_id}|${r.day}|${r.dim}|${r.value}`, Number(r.n)]));
+// tuple keys (Codex MRI round 4 P2-2): 'S|2026-12-01' on 12-02 and 'S' on 12-01 with dim '2026-12-02|other' used to
+// serialise alike
+const to_map = (rows) => new Map(rows.map((r) => [require("./vocab").cell_key(r.system_id, r.day, r.dim, r.value), Number(r.n)]));
 const expected = async (c, source) => to_map(await c.any(SQL[source], [[...STT_KEYS]]));
 const stored = async (c, source) => to_map(await c.any(STORED_SQL, [source]));
 
 // A difference's key as printed (Codex MRI round 2 P2-7): a stored dim or system id outside the reviewed lists is
 // redacted (the event names here, the STT keys), so a broken writer's text never reaches the report.
-const { safe_system } = require("./vocab"); // the one reviewed system-id rule (Codex MRI round 3 P2-1)
+const { safe_system, cell_parts } = require("./vocab"); // the one reviewed system-id rule (Codex MRI round 3 P2-1)
 const EVENT_NAMES = new Set(EVENTS.map(([, n]) => n));
 function safe_key(k) {
-  const [sys, day, dim, value] = String(k).split("|");
+  const [sys, day, dim, value] = cell_parts(k);
   const ok_dim = EVENT_NAMES.has(dim) || dim === "other" || STT_KEYS.has(dim);
-  return [safe_system(sys), /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "<unreviewed>",
-    ok_dim ? dim : "<unreviewed>", /^(|0|1)$/.test(value) ? value : "<unreviewed>"].join("|");
+  return [safe_system(sys), typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "<unreviewed>",
+    ok_dim ? dim : "<unreviewed>", typeof value === "string" && /^(|0|1)$/.test(value) ? value : "<unreviewed>"].join("|");
 }
 
-// got / want: Map 'system|day|dim|value' -> n
+// got / want: Map cell_key(system, day, dim, value) -> n
 function compare(got, want) {
   const diffs = [];
   const keys = [...new Set([...got.keys(), ...want.keys()])].sort();

@@ -31,10 +31,12 @@ function dim_ok(metric, dim) {
   }
   if (metric === "pmr.magnet_event") return RMMU_NAMES.has(dim);
   if (metric === "pmr.magnet_selftest") return dim === "other" || STT_KEYS.has(dim);
-  return !!DIMS[metric] && DIMS[metric].includes(dim);
+  return own(DIMS, metric) && DIMS[metric].includes(dim);
 }
 
-const metric_ok = (m) => typeof m === "string" && (SEVERITY.has(m) || m === "pmr.trace" || m === "pmr.magnet_event" || m === "pmr.magnet_selftest" || !!DIMS[m]);
+// own keys only (Codex MRI round 4 P2-2: a metric named "constructor" found Object's, and its lookup threw)
+const own = (o, k) => typeof k === "string" && Object.prototype.hasOwnProperty.call(o, k);
+const metric_ok = (m) => typeof m === "string" && (SEVERITY.has(m) || m === "pmr.trace" || m === "pmr.magnet_event" || m === "pmr.magnet_selftest" || own(DIMS, m));
 const safe_system = (s) => (typeof s === "string" && SYSTEM_ID.test(s) ? s : UNREVIEWED);
 const safe_metric = (m) => (metric_ok(m) ? m : UNREVIEWED);
 // a capture time (ISO UTC, as the checks format it) and a source row id (digits)
@@ -62,11 +64,41 @@ function redact_row(r, labels) {
   return out;
 }
 
-// 'system|day|metric|dim' (dim may hold '|') -> the same key, redacted
-function redact_cell_key(k) {
-  const p = String(k).split("|");
-  const dim = p.slice(3).join("|");
-  return [safe_system(p[0]), /^\d{4}-\d{2}-\d{2}$/.test(p[1]) ? p[1] : UNREVIEWED, safe_metric(p[2]), safe_dim(p[2], dim)].join("|");
+// A cell key (Codex MRI round 4 P2-2): the tuple serialised, never a '|'-joined string. A '|' inside a stored system id
+// or dim used to shift the fields of a split key: a fact's metric was read from its system id (and skipped as a
+// severity fact), and two different tuples could serialise to one key. Numbers become text (a SQL count row and the
+// extract's value compare equal); null stays null.
+const cell_key = (...parts) => JSON.stringify(parts.map((p) => (typeof p === "number" ? String(p) : p === undefined ? null : p)));
+function cell_parts(k) {
+  try {
+    const a = JSON.parse(k);
+    return Array.isArray(a) ? a : [];
+  } catch (_) {
+    return [];
+  }
 }
 
-module.exports = { UNREVIEWED, SYSTEM_ID, dim_ok, metric_ok, safe_system, safe_metric, safe_capture, safe_source_id, safe_dim, safe_sub, safe_label, redact_row, redact_cell_key, RMMU_NAMES };
+// a cell key [system, day, metric, dim] -> 'system|day|metric|dim' for a report, every part redacted (output only)
+function redact_cell_key(k) {
+  const [sys, day, metric, dim] = cell_parts(k);
+  return [safe_system(sys), typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : UNREVIEWED, safe_metric(metric), safe_dim(metric, dim)].join("|");
+}
+
+// Everything the CLI prints goes through this (Codex MRI round 4 P2-3): a copy in which every "system" and "system_id"
+// field, and every entry of a "systems" list, follows safe_system. The range a --system filter echoes, a reconcile
+// plan's differ rows and the derive's daily stats used to print the stored or typed id as it was. The objects the
+// queries and repairs use are not touched: this runs on the printed copy only.
+const ID_FIELDS = new Set(["system", "system_id"]);
+function redact_out(x) {
+  if (Array.isArray(x)) return x.map(redact_out);
+  if (!x || typeof x !== "object" || x instanceof Date) return x;
+  const o = {};
+  for (const [k, v] of Object.entries(x)) {
+    if (ID_FIELDS.has(k) && v !== null && v !== undefined) o[k] = safe_system(v);
+    else if (k === "systems" && Array.isArray(v)) o[k] = v.map(safe_system);
+    else o[k] = redact_out(v);
+  }
+  return o;
+}
+
+module.exports = { redact_out, cell_key, cell_parts, own, UNREVIEWED, SYSTEM_ID, dim_ok, metric_ok, safe_system, safe_metric, safe_capture, safe_source_id, safe_dim, safe_sub, safe_label, redact_row, redact_cell_key, RMMU_NAMES };

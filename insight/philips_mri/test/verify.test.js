@@ -7,23 +7,26 @@ const R = require("../rules");
 const { args } = require("../cli");
 
 const cell = (n, max = null) => ({ n, max });
+const { cell_key } = require("../vocab");
+// 'system|day|metric|dim' (dim may hold '|') -> the tuple key the checks use (Codex MRI round 4 P2-2)
+const K = (s) => { const p = s.split("|"); return cell_key(p[0], p[1], p[2], p.slice(3).join("|")); };
 const copy = (m) => new Map([...m].map(([k, v]) => [k, { ...v }]));
 
 test("compare: every key of both sides; a changed count or maximum, a missing or extra cell, an unknown metric are each reported", () => {
-  const want = new Map([["S|2026-12-28|pmr.scan|", cell(5)], ["S|2026-12-28|pmr.gradient_temp|hotspot", cell(10, 41.5)],
-    ["S|2026-12-28|pmr.trace|I|recon", cell(1000)]]);
+  const want = new Map([[K("S|2026-12-28|pmr.scan|"), cell(5)], [K("S|2026-12-28|pmr.gradient_temp|hotspot"), cell(10, 41.5)],
+    [K("S|2026-12-28|pmr.trace|I|recon"), cell(1000)]]);
   const same = copy(want);
-  same.set("S|2026-12-28|pmr.error|scu|other", cell(7)); // severity: checked by V.severity; its family split is unverified
+  same.set(K("S|2026-12-28|pmr.error|scu|other"), cell(7)); // severity: checked by V.severity; its family split is unverified
   const r = V.compare(same, want);
   assert.deepStrictEqual([r.diffs, r.unverified], [[], { severity_family_facts: 7 }]);
   const probes = [
-    (m) => m.set("S|2026-12-28|pmr.scan|", cell(4)),
-    (m) => m.set("S|2026-12-28|pmr.gradient_temp|hotspot", cell(10, 41.4)),
-    (m) => m.delete("S|2026-12-28|pmr.trace|I|recon"),
-    (m) => m.set("S|2026-12-28|pmr.image|", cell(1)),
-    (m) => m.set("S|2026-12-29|pmr.trace|S|other", cell(3)),
-    (m) => m.set("S|2026-12-28|pmr.connectivity|worklist", cell(1)),
-    (m) => m.set("S|2026-12-28|pmr.prep_ms|x", cell(1)), // a metric verify does not know
+    (m) => m.set(K("S|2026-12-28|pmr.scan|"), cell(4)),
+    (m) => m.set(K("S|2026-12-28|pmr.gradient_temp|hotspot"), cell(10, 41.4)),
+    (m) => m.delete(K("S|2026-12-28|pmr.trace|I|recon")),
+    (m) => m.set(K("S|2026-12-28|pmr.image|"), cell(1)),
+    (m) => m.set(K("S|2026-12-29|pmr.trace|S|other"), cell(3)),
+    (m) => m.set(K("S|2026-12-28|pmr.connectivity|worklist"), cell(1)),
+    (m) => m.set(K("S|2026-12-28|pmr.prep_ms|x"), cell(1)), // a metric verify does not know
   ];
   for (const p of probes) {
     const got = copy(same);
@@ -37,7 +40,7 @@ test("Codex P2-4: verify covers every non-severity fact metric and dim the rules
   for (const [m, dims] of Object.entries(R.DIMS)) for (const d of dims) assert.ok(covered.has(`${m}|${d}`), `${m}|${d} not verified`);
   assert.deepStrictEqual([...V.KNOWN].sort(), ["pmr.trace", ...Object.keys(R.DIMS)].sort());
   // per metric x dim: losing one fact, or one too many, is a difference
-  const want = new Map(V.NAMED.map((r) => [`S|2026-12-28|${r.metric}|${r.dim}`, cell(3, r.shape ? 40 : null)]));
+  const want = new Map(V.NAMED.map((r) => [cell_key("S", "2026-12-28", r.metric, r.dim), cell(3, r.shape ? 40 : null)]));
   for (const k of want.keys()) for (const d of [-1, 1]) {
     const got = copy(want);
     got.get(k).n += d;
@@ -117,12 +120,13 @@ test("severity report rows carry ids, capture times and fixed words only; an unr
   const q = V.severity_members([fact(3, "pmr.error", "scu|other", "not a time", "SME00001")], []);
   assert.deepStrictEqual(q.diffs[0], { system_id: "SME00001", g: "<unreviewed>", source_id: "3", why: "unexpected" });
   // PROBEWORD in an extra scan cell, and the dry run's per-metric summary of a shifted key
-  const sc = V.compare(new Map([["PROBEWORD|2026-12-28|pmr.scan|started", cell(1)]]), new Map());
+  const sc = V.compare(new Map([[K("PROBEWORD|2026-12-28|pmr.scan|started"), cell(1)]]), new Map());
   assert.ok(!JSON.stringify(sc).includes("PROBEWORD"));
-  const by = require("../cli").by_metric(new Map([["S|probeword|2026-12-28|pmr.scan|started", cell(2)], ["SME00001|2026-12-28|pmr.scan|started", cell(1)]]));
-  assert.ok(!JSON.stringify(by).includes("probeword"));
-  assert.deepStrictEqual(by, { "<unreviewed>": 2, "pmr.scan": 1 });
-  const c = V.compare(new Map([[`S|2026-12-28|pmr.hw|${MARK}`, cell(1)], [`S|2026-12-28|pmr.${MARK}|x`, cell(1)]]), new Map());
+  const by = require("../cli").by_metric(new Map([[cell_key("S|probeword", "2026-12-28", "pmr.scan", "started"), cell(2)],
+    [cell_key("SME00001", "2026-12-28", "pmr.scan", "started"), cell(1)], [cell_key("SME00001", "2026-12-28", "pmr.PROBEWORD", ""), cell(4)]]));
+  assert.ok(!JSON.stringify(by).includes("probeword") && !JSON.stringify(by).includes("PROBEWORD"));
+  assert.deepStrictEqual(by, { "pmr.scan": 3, "<unreviewed>": 4 }, "the metric is the tuple's own, whatever the system id holds");
+  const c = V.compare(new Map([[cell_key("S", "2026-12-28", "pmr.hw", MARK), cell(1)], [cell_key("S", "2026-12-28", `pmr.${MARK}`, "x"), cell(1)]]), new Map());
   assert.ok(c.diffs.length === 2 && !JSON.stringify(c).includes(MARK));
 });
 
@@ -185,8 +189,8 @@ test("Codex P2-5: dry run and verify exit 2 on a cell or a severity difference, 
   const orig = { run_dry: L.run_dry, expected: V.expected, stored: V.stored };
   let mode = "clean";
   require.cache[dbmod] = { id: dbmod, filename: dbmod, loaded: true, exports: { pgp, connect: () => ({ tx: async (m, fn) => fn({}), $pool: { end: async () => {} } }) } };
-  const want = () => ({ cells: new Map([["S|2026-12-28|pmr.scan|", cell(2)]]), members: [member(1, "pmr.error", "scu")] });
-  const got_cells = () => new Map([["S|2026-12-28|pmr.scan|", cell(mode === "cells" ? 1 : 2)]]);
+  const want = () => ({ cells: new Map([[K("S|2026-12-28|pmr.scan|"), cell(2)]]), members: [member(1, "pmr.error", "scu")] });
+  const got_cells = () => new Map([[K("S|2026-12-28|pmr.scan|"), cell(mode === "cells" ? 1 : 2)]]);
   const got_groups = () => [{ capture: {}, facts: mode === "severity" ? [] : [fact(1, "pmr.error", "scu|other")] }];
   L.run_dry = async () => ({ plan: { groups: 1, batches: 1 }, stats: {}, cells: got_cells(), groups: got_groups(), captures: got_groups().map((b) => b.capture) });
   V.expected = async () => want();
@@ -207,4 +211,57 @@ test("Codex P2-5: dry run and verify exit 2 on a cell or a severity difference, 
     Object.assign(V, { expected: orig.expected, stored: orig.stored });
     if (real) require.cache[dbmod] = real; else delete require.cache[dbmod];
   }
+});
+
+// Codex MRI round 4 P2-2: a '|' in a stored system id no longer moves a field
+test("an extra scan fact under system 'S|X|pmr.error' is a cell difference, not an unverified severity fact", () => {
+  const r = V.compare(new Map([[cell_key("S|X|pmr.error", "2026-12-01", "pmr.scan", ""), cell(1)]]), new Map());
+  assert.deepStrictEqual([r.cells, r.diffs.length, r.unverified.severity_family_facts], [1, 1, 0]);
+  assert.strictEqual(r.diffs[0].key, "<unreviewed>|2026-12-01|pmr.scan|");
+  // a metric named after an inherited property: a difference, no TypeError
+  const c = V.compare(new Map([[cell_key("S", "2026-12-01", "constructor", "x"), cell(1)], [cell_key("S|X|constructor", "2026-12-01", "pmr.scan", ""), cell(1)]]), new Map());
+  assert.strictEqual(c.diffs.length, 2);
+  assert.ok(c.diffs.every((d) => !d.key.includes("constructor")));
+  const { dim_ok, metric_ok } = require("../vocab");
+  assert.strictEqual(metric_ok("constructor"), false);
+  assert.strictEqual(dim_ok("toString", "x"), false);
+});
+
+// Codex MRI round 4 P2-3: every printed system id follows the shared rule; the objects used for queries keep theirs
+test("redact_out: system, system_id and systems entries redacted at any depth; the input is not changed", () => {
+  const { redact_out } = require("../vocab");
+  const plan = { range: { from: "a", to: "b", system: "PROBEWORD" }, differ: [{ system_id: "PROBEWORD", g: "x", min_id: "11" }, { system_id: "SME00001" }],
+    stats: { daily: [{ system_id: "S|probeword", deleted: 1 }], systems: ["SME00002", "probeword"], when: new Date(0) }, none: { system: null } };
+  const out = redact_out(plan);
+  assert.ok(!JSON.stringify(out).toLowerCase().includes("probeword"));
+  assert.deepStrictEqual([out.range.system, out.differ[0].system_id, out.differ[1].system_id, out.stats.daily[0].system_id, out.stats.systems, out.none.system],
+    ["<unreviewed>", "<unreviewed>", "SME00001", "<unreviewed>", ["SME00002", "<unreviewed>"], null]);
+  assert.strictEqual(plan.differ[0].system_id, "PROBEWORD", "the input is untouched");
+  assert.ok(out.stats.when instanceof Date);
+});
+
+test("main: verify --system PROBEWORD and a reconcile plan print no raw id (database stubbed)", async () => {
+  const dbmod = require.resolve(path.join(__dirname, "..", "..", "db"));
+  const pgp = require("pg-promise")();
+  const real = require.cache[dbmod];
+  const L = require("../load");
+  const orig = { expected: V.expected, stored: V.stored, reconcile_plan: L.reconcile_plan };
+  require.cache[dbmod] = { id: dbmod, filename: dbmod, loaded: true, exports: { pgp, connect: () => ({ tx: async (m, fn) => fn({}), $pool: { end: async () => {} } }) } };
+  V.expected = async () => ({ cells: new Map(), members: [] });
+  V.stored = async () => ({ cells: new Map(), groups: 0, severity: { compared: 0, n_diffs: 0, diffs: [] } });
+  L.reconcile_plan = async () => ({ since: "x", basis: "days", sweep: null, watermark: 500, groups: 1, differ: [{ system_id: "PROBEWORD", g: "g", min_id: "11", source_rows: 1, stored_rows: null }] });
+  const out = process.stdout.write;
+  let printed = "";
+  process.stdout.write = (s) => { printed += s; return true; };
+  try {
+    const { main } = require("../cli");
+    assert.strictEqual(await main(["verify", "--from", "2026-12-28", "--to", "2026-12-29", "--system", "PROBEWORD"]), 0);
+    assert.strictEqual(await main(["reconcile"]), 0);
+  } finally {
+    process.stdout.write = out;
+    Object.assign(V, { expected: orig.expected, stored: orig.stored });
+    L.reconcile_plan = orig.reconcile_plan;
+    if (real) require.cache[dbmod] = real; else delete require.cache[dbmod];
+  }
+  assert.ok(printed.includes("<unreviewed>") && !printed.includes("PROBEWORD"), printed);
 });

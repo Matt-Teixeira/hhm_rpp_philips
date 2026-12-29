@@ -17,6 +17,7 @@ require.cache[id] = { id, filename: id, loaded: true, exports: async () => {
   return {
     get: async (k) => fail("GET", [k]),
     set: async (k, v) => fail("SET", [k, v]),
+    del: async (k) => fail("DEL", [k]),
     quit: async () => { quits.push(1); if (mode === "quit") throw new Error(`quit ${MARK}`); },
   };
 } };
@@ -47,7 +48,8 @@ for (const m of ["reject", "quit", "connect"]) {
     mode = m;
     const r = run();
     assert.strictEqual(await H.getRedisLine("SME00000", `f${MARK}.dat`.replace(MARK, ""), r), undefined);
-    assert.strictEqual(await H.update_redis_last_file("SME00000", "rmmu_x.log", "rmmu_magnet", r), false);
+    // the RMMU file name is the cached value (Codex MRI round 4 P3.1)
+    assert.strictEqual(await H.update_redis_last_file("SME00000", `rmmu_${MARK}.log`, "rmmu_magnet", r), false);
     assert.strictEqual(await H.get_last_cached_file("SME00000", "rmmu_magnet", r), undefined);
     const s = JSON.stringify(r.log_events);
     assert.ok(!s.includes(MARK) && !s.includes("192.0.2.10") && !s.includes("ERR "));
@@ -55,17 +57,63 @@ for (const m of ["reject", "quit", "connect"]) {
   });
 }
 
-test("a successful write returns true and logs nothing", async () => {
+// the helper captured initRedis at require: reload it against another stub client
+function with_client(client, fn) {
   const keep = require.cache[id].exports;
-  const sets = [];
-  require.cache[id].exports = async () => ({ set: async (k, v) => { sets.push([k, v]); }, quit: async () => {} });
-  try {
-    // the helper captured initRedis at require: reload it against the new stub
-    delete require.cache[require.resolve(path.join(root, "redis/philips_monitoring"))];
-    const H2 = require(path.join(root, "redis/philips_monitoring"));
+  require.cache[id].exports = async () => client;
+  delete require.cache[require.resolve(path.join(root, "redis/philips_monitoring"))];
+  const H2 = require(path.join(root, "redis/philips_monitoring"));
+  return Promise.resolve(fn(H2)).finally(() => { require.cache[id].exports = keep; });
+}
+
+test("a successful write deletes the old mark, writes the line, then the mark; true, nothing logged", async () => {
+  const ops = [];
+  const client = { del: async (k) => { ops.push(["del", k]); }, set: async (k, v) => { ops.push(["set", k, v]); }, quit: async () => {} };
+  await with_client(client, async (H2) => {
     const r = run();
     assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r), true);
-    assert.deepStrictEqual(sets, [["SME00000.f.dat", LINE]]);
+    assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r, { pos: 120, h: "abcd" }), true);
+    assert.deepStrictEqual(ops, [
+      ["del", "SME00000.f.dat.pos"], ["set", "SME00000.f.dat", LINE],
+      ["del", "SME00000.f.dat.pos"], ["set", "SME00000.f.dat", LINE], ["set", "SME00000.f.dat.pos", '{"pos":120,"h":"abcd"}'],
+    ]);
     assert.deepStrictEqual(r.log_events, []);
-  } finally { require.cache[id].exports = keep; }
+  });
+});
+
+test("a failed mark write: the line stays written (true), the event names the mark step and no value", async () => {
+  const ops = [];
+  const client = {
+    del: async (k) => { ops.push(["del", k]); },
+    set: async (k, v) => { if (k.endsWith(".pos")) throw new Error(`ERR SET ${k} ${v} ${MARK}`); ops.push(["set", k]); },
+    quit: async () => {},
+  };
+  await with_client(client, async (H2) => {
+    const r = run();
+    assert.strictEqual(await H2.updateRedisLine("SME00000", "f.dat", LINE, r, { pos: 120, h: "abcd" }), true);
+    assert.deepStrictEqual(ops, [["del", "SME00000.f.dat.pos"], ["set", "SME00000.f.dat"]]);
+    assert.strictEqual(r.log_events.length, 1);
+    assert.strictEqual(r.log_events[0].note.step, "mark");
+    assert.ok(!JSON.stringify(r.log_events).includes(MARK));
+  });
+});
+
+test("getRedisLine with_mark: { line, mark }; an unparsable or ill-typed mark is null; no line: no mark read", async () => {
+  const store = {};
+  const gets = [];
+  const client = { get: async (k) => { gets.push(k); return k in store ? store[k] : null; }, quit: async () => {} };
+  await with_client(client, async (H2) => {
+    const r = run();
+    store["SME00000.f.dat"] = LINE;
+    store["SME00000.f.dat.pos"] = '{"pos":120,"h":"abcd"}';
+    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: { pos: 120, h: "abcd" } });
+    for (const bad of ["{", '{"pos":"120","h":"abcd"}', '{"pos":1.5,"h":"x"}', '{"pos":3}', "null", "7"]) {
+      store["SME00000.f.dat.pos"] = bad;
+      assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: null }, bad);
+    }
+    assert.strictEqual(await H2.getRedisLine("SME00000", "f.dat", r), LINE, "without with_mark: the line, as before");
+    gets.length = 0;
+    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "g.dat", r, true), { line: null, mark: null });
+    assert.deepStrictEqual(gets, ["SME00000.g.dat"]);
+  });
 });

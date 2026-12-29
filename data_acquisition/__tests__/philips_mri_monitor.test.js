@@ -14,7 +14,7 @@ function stub(rel, exports) {
   require.cache[id] = { id, filename: id, loaded: true, exports };
 }
 stub("redis/philips_monitoring.js", {
-  getRedisLine: async () => redis_value,
+  getRedisLine: async (sme, file, run_log, with_mark) => (with_mark ? { line: redis_value, mark: null } : redis_value),
   updateRedisLine: async (sme, file, line) => calls.redis_set.push({ sme, file, line }),
 });
 stub("utils/logger/log.js", [async (type, run_log, fn, tag, note) => calls.logs.push(JSON.parse(JSON.stringify(note)))]);

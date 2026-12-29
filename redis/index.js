@@ -1,5 +1,6 @@
 const redis = require("redis");
 const { guardRedis } = require("../util/dry_run");
+const safe_error = require("../util/safe_error");
 
 async function initRedis() {
   // SETUP ENV BASED RESOURCES -> REDIS CLIENT, JOB SCHEDULES
@@ -12,7 +13,8 @@ async function initRedis() {
 
   const redisClient = redis.createClient(clienConfig);
 
-  redisClient.on("error", async (error) => console.log(error));
+  // The header only (Codex MRI round 4 P3.1): a client error can quote a command or a value
+  redisClient.on("error", (error) => console.log(safe_error(error, "redis client").message));
 
   await redisClient.connect();
 

@@ -5,6 +5,7 @@ const {
   update_redis_last_file,
   get_last_cached_file,
 } = require("../redis/philips_monitoring");
+const safe_error = require("../util/safe_error");
 
 // sysConfigData, file_config, job_id, run_log, file_prop_name
 class PHILIPS_MRI_RMMU extends System {
@@ -116,11 +117,11 @@ async archive_file(complete_file_path) {
     }
   }
 
+  // The file name is the cached VALUE: notes carry the key's parts, never the name (Codex MRI round 4 P3.1)
   async cache_last_file_name(file, rmmu_file_type) {
     let note = {
       job_id: this.job_id,
       sme: this.sme,
-      file,
       rmmu_file_type,
     };
     await this.addLogEvent(
@@ -148,7 +149,7 @@ async archive_file(complete_file_path) {
         "PHILIPS_MRI_RMMU: cache_last_file_name",
         this.cat,
         note,
-        error
+        safe_error(error, "cache_last_file_name")
       );
       return false;
     }
@@ -159,7 +160,7 @@ async archive_file(complete_file_path) {
       job_id: this.job_id,
       sme: this.sme,
       rmmu_file_type,
-      last_file_parsed: this.last_file_parsed,
+      has_last_file: typeof this.last_file_parsed === "string",
     };
     await this.addLogEvent(
       this.I,
@@ -182,7 +183,7 @@ async archive_file(complete_file_path) {
         "PHILIPS_MRI_RMMU: get_last_file_parsed",
         this.cat,
         note,
-        error
+        safe_error(error, "get_last_file_parsed")
       );
     }
   }

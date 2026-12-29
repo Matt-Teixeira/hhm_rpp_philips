@@ -1,4 +1,6 @@
 "use strict";
+// 'system|day|dim|value' -> the tuple key (Codex MRI round 4 P2-2)
+const MK = (s) => require("../vocab").cell_key(...s.split("|"));
 // The magnet extract (plan §9.3), no DB: content keys, fixed dims, skips, batches and replay against a stub.
 const test = require("node:test");
 const assert = require("node:assert");
@@ -50,10 +52,10 @@ test("build: one fact per content, the lowest source id and its capture kept; sk
   const first = [...b.facts.values()].find((f) => f.host_local.endsWith("13" + "0000"));
   assert.deepStrictEqual([first.first_source_id, first.first_capture_datetime, first.rule_version], [10, "c10", 1]);
   assert.strictEqual(b.skips.value_record, 1);
-  assert.deepStrictEqual(M.cells_of(b.facts.values()), new Map([["S1|2026-02-02|FLD_ON|", 2]]));
-  assert.deepStrictEqual(M.cells_of(M.build("stt_magnet", [st(), st({ test_result: "Error", id: "2" })]).facts.values()), new Map([["S1|2026-12-01|MMU_pressure|0", 1], ["S1|2026-12-01|MMU_pressure|1", 1]]));
+  assert.deepStrictEqual(M.cells_of(b.facts.values()), new Map([[MK("S1|2026-02-02|FLD_ON|"), 2]]));
+  assert.deepStrictEqual(M.cells_of(M.build("stt_magnet", [st(), st({ test_result: "Error", id: "2" })]).facts.values()), new Map([[MK("S1|2026-12-01|MMU_pressure|0"), 1], [MK("S1|2026-12-01|MMU_pressure|1"), 1]]));
   // Codex MRI round 2 P3-1: the same event on another device day is another cell
-  assert.deepStrictEqual([...M.cells_of(M.build("rmmu_magnet", [rm({ dy: 3 })]).facts.values()).keys()], ["S1|2026-02-03|FLD_ON|"]);
+  assert.deepStrictEqual([...M.cells_of(M.build("rmmu_magnet", [rm({ dy: 3 })]).facts.values()).keys()], [MK("S1|2026-02-03|FLD_ON|")]);
 });
 
 test("no text column is read: hospital, serial and message never selected", () => {
@@ -92,14 +94,18 @@ test("apply_source: the window replay below the watermark, then id batches, each
   const pend = [];
   const L = { rr_tx: {}, read_job: async () => ({ watermark_id: "100", last_run_status: "ok", last_run_started_at: "2026-12-28T00:00:00Z",
     last_run_stats: { full_replay_at: "2026-12-28T00:00:00.000Z", facts_total: 40 } }),
-    write_job: async (c, j) => { jobs.push(j.watermark_id); totals.push(j.stats.facts_total); } };
+    write_job: async (c, j) => { jobs.push(j.watermark_id); totals.push(j.stats.facts_total); marks.push([j.started_at, j.status, j.stats.full_replay_at]); } };
   const totals = [];
+  const marks = [];
   const r = await M.apply_source(t, L, "rmmu_magnet", { run_id: "r", batch: 2, started_at: new Date("2026-12-28T06:00:00Z") });
-  // the cumulative insert count, written with each batch (Codex MRI round 3 P2-3): 40 before, +1 replayed, +2, +2, +1
-  assert.deepStrictEqual(totals, [43, 45, 46, 46]);
+  // the cumulative insert count, written with each batch (Codex MRI round 3 P2-3) and with the replay transaction
+  // (round 4 P2-5): 40 before, +1 replayed, +2, +2, +1
+  assert.deepStrictEqual(totals, [41, 43, 45, 46, 46]);
+  // the replay's row keeps the last run's start, status and full replay time (the next window is unchanged)
+  assert.deepStrictEqual(marks[0], ["2026-12-28T00:00:00Z", "ok", "2026-12-28T00:00:00.000Z"]);
   assert.deepStrictEqual(log.filter((x) => x[0] !== "insert").map((x) => x[0] === "replay" ? `replay ${x[1][0]} <= ${x[1][1]}` : `after ${x[1][0]}`),
     ["replay 2026-12-27T00:00:00.000Z <= 100", "after 100", "after 102", "after 104"]);
-  assert.deepStrictEqual(jobs, [102, 104, 105, 105]);
+  assert.deepStrictEqual(jobs, [100, 102, 104, 105, 105]);
   assert.deepStrictEqual([r.watermark, r.read, r.facts, r.replayed, r.inserted], [105, 5, 5, 1, 6]);
   // derive's pending days, written in each inserting transaction (§10.2)
   assert.deepStrictEqual(pend[pend.length - 1], { S1: ["2026-02-02"] });
@@ -148,9 +154,9 @@ test("apply_source: once every FULL_REPLAY_MS every row up to the watermark is r
 });
 
 test("verify_magnet compare: every key of both sides", () => {
-  const want = new Map([["S1|FLD_ON|", 2], ["S1|MMU_pressure|1", 1]]);
+  const want = new Map([[MK("S1|FLD_ON|"), 2], [MK("S1|MMU_pressure|1"), 1]]);
   assert.deepStrictEqual(VM.compare(new Map(want), want).diffs, []);
-  assert.strictEqual(VM.compare(new Map([["S1|FLD_ON|", 2]]), want).diffs.length, 1);
+  assert.strictEqual(VM.compare(new Map([[MK("S1|FLD_ON|"), 2]]), want).diffs.length, 1);
   assert.strictEqual(VM.compare(new Map([...want, ["S2|PR_HI|", 1]]), want).diffs.length, 1);
 });
 
@@ -175,4 +181,41 @@ test("apply_source: rows that are all skipped move the watermark with facts_tota
   const r = await M.apply_source(t, L, "rmmu_magnet", { run_id: "r", batch: 2 });
   assert.deepStrictEqual([r.watermark, r.skips.value_record, r.inserted, r.facts_total], [1, 1, 0, 0]);
   assert.deepStrictEqual(jobs, [[1, 0], [1, 0]]);
+});
+
+// Codex MRI round 4 P2-5: a replay that inserted and committed, then a failed forward read. The replay transaction
+// records facts_total with its rows, so the retry (which finds the fact present and inserts none) keeps the count.
+test("apply_source: a replay's inserts are counted in its own transaction (window and full), the retry keeps them", async () => {
+  for (const mode of ["window", "full"]) {
+    const committed = { facts: new Set(), job: { watermark_id: "2", last_run_status: "ok", last_run_started_at: "2026-12-28T00:00:00Z",
+      last_run_stats: { full_replay_at: mode === "full" ? "2026-11-01T00:00:00.000Z" : "2026-12-28T00:00:00.000Z", facts_total: 0 } } };
+    let fail_forward = true;
+    const mk_t = (stage) => ({
+      async any(sql, p) {
+        if (/^insert into "insight"/i.test(sql)) {
+          const hashes = [...sql.matchAll(/'\\x([0-9a-f]{64})'/g)].map((m) => m[1]);
+          assert.ok(hashes.length > 0, "the fake reads the event hashes");
+          return hashes.map((h) => { const fresh = !committed.facts.has(h) && !stage.facts.has(h); stage.facts.add(h); return { inserted: fresh, system_id: "S1", d: "2026-02-02" }; });
+        }
+        if (/capture_datetime >= \$1/.test(sql) || /src.id > \$1 AND src.id <= \$2/.test(sql)) return p[0] === 0 || typeof p[0] === "string" ? [rm({ id: "1" })] : [];
+        if (fail_forward) throw new Error("forward read failed");
+        return [];
+      },
+      async oneOrNone() { return null; },
+      async none() {},
+    });
+    const conn = { async tx(m, fn) { const stage = { facts: new Set(), job: null }; const t = mk_t(stage); t.stage = stage; const r = await (typeof m === "function" ? m : fn)(t);
+      for (const h of stage.facts) committed.facts.add(h); if (stage.job) committed.job = stage.job; return r; } };
+    const L = { rr_tx: {}, read_job: async () => JSON.parse(JSON.stringify(committed.job)),
+      write_job: async (t, j) => { t.stage.job = { watermark_id: String(j.watermark_id), last_run_status: j.status, last_run_started_at: j.started_at, last_run_stats: JSON.parse(JSON.stringify(j.stats)) }; } };
+    const started_at = new Date("2026-12-28T06:00:00Z");
+    await assert.rejects(M.apply_source(conn, L, "rmmu_magnet", { run_id: "r1", started_at }), /forward read failed/);
+    assert.strictEqual(committed.job.last_run_stats.facts_total, 1, `${mode}: the replay's insert is counted`);
+    assert.strictEqual(committed.job.last_run_started_at, "2026-12-28T00:00:00Z", `${mode}: the replay window's base is kept`);
+    assert.strictEqual(committed.job.last_run_stats.full_replay_at, mode === "full" ? "2026-11-01T00:00:00.000Z" : "2026-12-28T00:00:00.000Z", `${mode}: full_replay_at waits for the end`);
+    fail_forward = false;
+    const r = await M.apply_source(conn, L, "rmmu_magnet", { run_id: "r2", started_at });
+    assert.deepStrictEqual([r.inserted, committed.job.last_run_stats.facts_total], [0, 1], `${mode}: the retry inserts none and keeps the count`);
+    if (mode === "full") assert.strictEqual(committed.job.last_run_stats.full_replay_at, started_at.toISOString());
+  }
 });

@@ -1,0 +1,62 @@
+"use strict";
+// util/safe_error.js header and capture (Codex MRI round 4 P2.1, P3.2). No stubs: the module only.
+const test = require("node:test");
+const assert = require("assert");
+const safe_error = require("../safe_error");
+
+const P = "PROBEWORD";
+const clean = (e) => !String(e.stack).includes(P) && !String(e.message).includes(P) && !String(e.code).includes(P);
+
+test("a class or code outside the reviewed sets is dropped, whatever its shape", () => {
+  const e = safe_error({ name: P, code: `E${P}` }, "op");
+  assert.strictEqual(e.message, "Error in op");
+  assert.ok(clean(e));
+  for (const code of ["PROBE", "E1", "ERR_PROBEWORD", "PR0BE", "99ABC", ""]) {
+    assert.strictEqual(safe_error({ code }, "op").code, null, code);
+  }
+});
+
+test("reviewed classes and codes are kept: Node errno, resolver, SQLSTATE classes, client classes", () => {
+  assert.strictEqual(safe_error(Object.assign(new TypeError("x"), { code: "ECONNREFUSED" }), "op").message, "TypeError ECONNREFUSED in op");
+  for (const code of ["ENOENT", "ENOTFOUND", "EAI_AGAIN", "22P02", "23505", "57014", "08006", "40001", "XX000", "P0001"]) {
+    assert.strictEqual(safe_error({ code }, "op").code, code, code);
+  }
+  assert.strictEqual(safe_error({ name: "DatabaseError", code: "42P01" }, "op").message, "DatabaseError 42P01 in op");
+});
+
+test("a getter is read once: an answer that changes after the check never reaches the header", () => {
+  let n = 0, c = 0;
+  const e = safe_error({ get name() { return ++n < 3 ? "Error" : `${P}.!`; }, get code() { return ++c < 3 ? "ENOENT" : P; } }, "op");
+  assert.strictEqual(e.message, "Error ENOENT in op");
+  assert.strictEqual([n, c].join(), "1,1");
+  assert.ok(clean(e));
+});
+
+test("inspection that throws (a Proxy) gives the fixed header; the sanitizer does not throw", () => {
+  const trap = new Proxy({}, { get() { throw new Error(P); }, has() { throw new Error(P); }, getPrototypeOf() { throw new Error(P); } });
+  const e = safe_error(trap, "op");
+  assert.strictEqual(e.message, "Error in op");
+  assert.ok(clean(e));
+  assert.match(e.stack, /^Error in op\n {4}at /);
+});
+
+test("frame capture that throws: header only, and the stack limit is restored (also on success)", () => {
+  const keep_cap = Error.captureStackTrace;
+  const keep_lim = Error.stackTraceLimit;
+  try {
+    Error.stackTraceLimit = 4;
+    Error.captureStackTrace = () => { throw new Error(P); };
+    const e = safe_error(new Error("x"), "op");
+    assert.strictEqual(e.stack, "Error in op");
+    assert.strictEqual(Error.stackTraceLimit, 4);
+    Error.captureStackTrace = keep_cap;
+    safe_error(new Error("x"), "op");
+    assert.strictEqual(Error.stackTraceLimit, 4);
+  } finally { Error.captureStackTrace = keep_cap; Error.stackTraceLimit = keep_lim; }
+});
+
+test("an operation outside the shape is 'unknown'; non-objects give the plain header", () => {
+  assert.strictEqual(safe_error(null, `x\n    at ${P}:1:2`).message, "Error in unknown");
+  assert.strictEqual(safe_error(`${P}`, "op").message, "Error in op");
+  assert.strictEqual(safe_error(undefined, "op").code, null);
+});

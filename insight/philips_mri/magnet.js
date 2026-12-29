@@ -153,6 +153,13 @@ async function apply_source(conn, L, source, { run_id, started_at = new Date(), 
   const put = async (t, facts) => { const r = await put_facts(t, facts); stats.inserted += r.inserted; stats.provenance += r.provenance; stats.facts_total = prev_total + stats.inserted; };
   const full_due = W > 0 && (!prev_full || started_at.getTime() - Date.parse(prev_full) >= FULL_REPLAY_MS);
   const since = replay_since(job);
+  // A replay transaction records its count with the rows (Codex MRI round 4 P2-5): a replay that inserted facts and
+  // committed, then a failed forward read, used to leave facts_total without them (the retry finds them present and
+  // inserts none), so an emptied table of the same generation was not caught. The row keeps everything else of the
+  // last completed run: its watermark, start time and status (the next replay window), and full_replay_at, which moves
+  // only once the whole replay is done.
+  const replay_mark = (t) => L.write_job(t, { job: S.job, watermark_id: W, run_id, started_at: job.last_run_started_at, status: job.last_run_status,
+    stats: { ...stats, full_replay_at: prev_full } });
   if (full_due) {
     // every row up to the watermark, in id batches (P2-2)
     stats.replay = "full";
@@ -164,6 +171,7 @@ async function apply_source(conn, L, source, { run_id, started_at = new Date(), 
         if (!n) return;
         stats.replayed += n;
         await put(t, [...build(source, rows).facts.values()]);
+        await replay_mark(t);
         after = Number(rows[n - 1].id);
       });
       if (n < batch) break;
@@ -175,6 +183,7 @@ async function apply_source(conn, L, source, { run_id, started_at = new Date(), 
       const rows = await t.any(read_replay(source), [since, W]);
       stats.replayed = rows.length;
       await put(t, [...build(source, rows).facts.values()]);
+      await replay_mark(t);
     });
   }
   for (;;) {
@@ -215,12 +224,12 @@ async function dry_source(c, source, { batch = BATCH } = {}) {
   return { ...acc, read };
 }
 
-// -> Map 'system|device day|dim|value' -> distinct facts (the day: Codex MRI round 2 P3-1, a fact moved to another
+// -> Map cell_key(system, device day, dim, value) -> distinct facts (tuple keys: Codex MRI round 4 P2-2) (the day: Codex MRI round 2 P3-1, a fact moved to another
 // day used to compare equal)
 function cells_of(facts) {
   const m = new Map();
   for (const f of facts) {
-    const k = `${f.system_id}|${String(f.host_local).slice(0, 10)}|${f.dim}|${f.value_num === null ? "" : f.value_num}`;
+    const k = require("./vocab").cell_key(f.system_id, String(f.host_local).slice(0, 10), f.dim, f.value_num === null ? "" : f.value_num);
     m.set(k, (m.get(k) || 0) + 1);
   }
   return m;
