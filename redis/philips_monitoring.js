@@ -79,14 +79,15 @@ const enc = (v) => (v === null || v === undefined ? "0" : Buffer.isBuffer(v) ? B
 // -> "ok" (written), "changed" (the keys no longer hold `expect`: nothing written, logged W) or "failed" (logged E)
 async function cas_monitor_line(sme, file, expect, line, mark, run_log) {
   const note = { sme, file, line_length: typeof line === "string" ? line.length : null };
-  if (typeof line !== "string" || line === "" || !complete_mark(mark) || !expect) return "failed";
+  // round 10 P3-1: every field is read once, into a private copy, and the arguments are built from that copy before
+  // the first await (a caller's object, or a getter, changing later cannot reach the script)
+  const snap = mark ? { pos: mark.pos, start: mark.start, h: mark.h, p: mark.p } : null;
+  if (typeof line !== "string" || line === "" || !complete_mark(snap) || !expect) return "failed";
+  const args = [enc(expect.line), enc(expect.mark), line, mark_value(snap)]; // enc copies a Buffer's bytes
   let redisClient = null;
   try {
     redisClient = await initRedis();
-    const r = await redisClient.eval(CAS, {
-      keys: [`${sme}.${file}`, MARK(sme, file)],
-      arguments: [enc(expect.line), enc(expect.mark), line, mark_value(mark)],
-    });
+    const r = await redisClient.eval(CAS, { keys: [`${sme}.${file}`, MARK(sme, file)], arguments: args });
     if (Number(r) === 1) return "ok";
     note.message = "The cache changed since it was read: not written (the next capture reads from what is there)";
     await addLogEvent(W, run_log, "cas_monitor_line", det, note, null);

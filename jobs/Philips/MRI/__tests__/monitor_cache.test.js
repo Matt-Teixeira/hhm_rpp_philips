@@ -154,3 +154,30 @@ test("end to end: cutover from the cached time, then a failed cache write: every
   await type_1(m, [FILE]);
   assert.deepStrictEqual(values(), ["21:00:00=0", "21:00:01=1", "21:00:01=2", "21:00:02=3", "21:00:02=4", "21:00:03=5", "21:00:02=4", "21:00:03=5", "21:00:03=6", "21:00:04=7"]);
 });
+
+// Codex MRI round 10 P2-2: an overlapping second date (shared digits) on an incoming line or on the cached line. Through
+// the real reader, the real parser and the job, then a second capture of the same file: every reading stored.
+test("end to end: overlapping dates on a file line or the cached line: every reading stored, across two captures", async () => {
+  const fs = require("fs");
+  const os = require("os");
+  const values = () => inserted.flatMap((j) => j.monitor_Spikes_NoisePower.map((r) => `${r.host_date} ${r.avg_noise_power_per_samp}`));
+  const N = (d, v) => `${d}${T}21:00:00${T}${v}`;
+  const cases = [
+    { cached: N("2026-12-10", 1), rows: [N("01-01-2026-12-10", 7), N("2026-12-11", 8)] }, // the file line: 1 Jan 2026 overlaps 10 Dec
+    { cached: N("31-12-2026-12-10", 1), rows: [N("2026-12-10", 7), N("2026-12-31", 8)] }, // the cached line: 31 Dec overlaps 10 Dec
+  ];
+  for (const c of cases) {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "pmr-ov-"));
+    fs.mkdirSync(path.join(base, "monitoring"));
+    const f = path.join(base, "monitoring", FILE.file_name);
+    store.clear(); inserted.length = 0; cached.length = 0; agg_ok = true;
+    fs.writeFileSync(f, c.rows.join("\n") + "\n");
+    store.set(`SME00000.${FILE.file_name}`, c.cached); // the old reader's value: a line, no mark
+    const m = new Monitor("job", { id: "SME00000", debian_server_path: base, monitoring_config: [] }, "run");
+    await type_1(m, [FILE]);
+    await type_1(m, [FILE]);
+    const got = values();
+    for (const want of [c.rows[0].endsWith("7") && "2026-12-10 7", `${c.rows[1].slice(0, 10)} 8`]) assert.ok(got.includes(want), `${want} in ${JSON.stringify(got)}`);
+    assert.strictEqual(JSON.parse(store.get(`SME00000.${FILE.file_name}.pos`)).pos, fs.statSync(f).size);
+  }
+});

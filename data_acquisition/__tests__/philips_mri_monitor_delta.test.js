@@ -228,7 +228,15 @@ test("round 9 P2-1 / P2-2: an impossible or ambiguous date is unknown: a cached 
   // a numeric-month file has a line to cache (round 9, noted: it was read again on every run)
   r = await run("nm.dat", ["09-12-2026 81", "10-12-2026 79"], "10-12-2026 80");
   assert.deepStrictEqual([body(r), r.line], [["10-12-2026 79"], "10-12-2026 79"]);
+  // round 10 P2-2: overlapping dates (shared digits) are both read; when they differ the line's date is unknown
+  r = await run("ov1.dat", [D("2026-12-09", 1), D("01-01-2026-12-10", 7), D("2026-12-11", 8)], D("2026-12-10", 1));
+  assert.deepStrictEqual(body(r), [D("01-01-2026-12-10", 7), D("2026-12-11", 8)]);
+  r = await run("ov2.dat", [D("2026-12-10", 7), D("2026-12-31", 8)], D("31-12-2026-12-10", 1));
+  assert.deepStrictEqual([r.mode, body(r).length], ["lost", 2]);
+  r = await run("ov3.dat", ["09-Dec-2026 81", "2026-12-1110-Dec-2026 79", "11-Dec-2026 78"], "10-Dec-2026 80"); // helium: an ISO date ending in the day digits
+  assert.deepStrictEqual(body(r), ["2026-12-1110-Dec-2026 79", "11-Dec-2026 78"]);
   const { date_key } = require("../monitor_read");
+  assert.deepStrictEqual([date_key("01-01-2026-12-10 x"), date_key("31-12-2026-12-10"), date_key("10-Dec-2026-12-10 1")], [{ unknown: true }, { unknown: true }, { k: [2026, 12, 10] }]);
   assert.deepStrictEqual([date_key("no date"), date_key("2026-12-09 x"), date_key("10-dec-2026 x")], [null, { k: [2026, 12, 9] }, { k: [2026, 12, 10] }]);
 });
 

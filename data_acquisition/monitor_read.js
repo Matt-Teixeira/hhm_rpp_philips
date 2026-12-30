@@ -64,10 +64,12 @@ function last_anchor(buf) {
 
 // A line's device date: { k: [Y, M, D] }, { unknown: true }, or null (no date-shaped token). The two shapes the
 // monitor parsers accept: 2026-12-09, and 10-Dec-2026 (the month an English name or abbreviation of any case, or a
-// number). Every date-shaped token in the line is read (round 9 P2-2: the parser takes one of them, not always the
-// first ISO one); any that is not a calendar date (round 9 P2-1: month 13, 32 December, "JanX"), or two that differ,
+// number). Every date-shaped token in the line is read, overlapping ones included (round 9 P2-2, round 10: the parser
+// takes one of them, not always the first ISO one); any that is not a calendar date (round 9 P2-1: month 13, 32 December, "JanX"), or two that differ,
 // make the line's date unknown: the boundary cannot be established, so the read is conservative.
-const DATE_TOKEN = /(\d{4})-(\d{2})-(\d{2})|(\d{2})-(\w+)-(\d{4})/g;
+// Zero-width, so a candidate is tried at EVERY offset: overlapping dates ("01-01-2026-12-10": 1 January 2026 and
+// 10 December 2026) are both read (round 10 P2-2: a consuming match skipped the second, which the parser may use).
+const DATE_TOKEN = /(?=(\d{4})-(\d{2})-(\d{2})|(\d{2})-(\w+)-(\d{4}))/g;
 const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 const MONTH_NAMES = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
 function month_of(tok) {

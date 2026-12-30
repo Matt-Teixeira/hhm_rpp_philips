@@ -182,3 +182,21 @@ test("round 9 P3-1: the exported writer refuses a mark it could not read back (n
     assert.deepStrictEqual(back.mark, ok, "what is written reads back as a mark");
   });
 });
+
+test("round 10 P3-1: the mark is copied once before the first await: a change after the call, or a getter, cannot reach the script", async () => {
+  const c = fake_redis();
+  await with_client(c, async (H2) => {
+    const r = run();
+    const mark = { pos: 9, start: 0, h: "ab", p: "pp" };
+    const pending = H2.cas_monitor_line("SME00000", "f.dat", { line: null, mark: null }, LINE, mark, r);
+    delete mark.p; mark.pos = "x";
+    assert.strictEqual(await pending, "ok");
+    assert.deepStrictEqual((await H2.getRedisLine("SME00000", "f.dat", r, true)).mark, { pos: 9, start: 0, h: "ab", p: "pp" });
+    // a getter read twice (validation, then serialization) would give two answers: it is read once
+    let reads = 0;
+    const tricky = { pos: 20, start: 10, h: "cd", get p() { reads++; return reads === 1 ? "pp" : undefined; } };
+    const now = await H2.getRedisLine("SME00000", "f.dat", r, true);
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", now.expect, LINE, tricky, r), "ok");
+    assert.deepStrictEqual([reads, (await H2.getRedisLine("SME00000", "f.dat", r, true)).mark], [1, { pos: 20, start: 10, h: "cd", p: "pp" }]);
+  });
+});
