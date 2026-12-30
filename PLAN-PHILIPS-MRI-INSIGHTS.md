@@ -13,8 +13,10 @@ round 5 fixed** (§9.11, 2026-12-29: 1 P1, 6 P2, 2 P3; complete monitor lines on
 aggregate path fails closed). **Codex round 7
 fixed** (§9.13, 2026-12-30: 1 P1, 4 P2, 4 P3; one trusted boundary, the mark, and replay from the cached time
 otherwise). **Codex round 8 fixed** (§9.14, 2026-12-30: 1 P1, 2 P2, 1 P3; the mark carries a prefix hash, the
-cutover replays the cached day, the trace's systems come from the job's system list). Next: the prod rollout, then
-MRI-4 findings (groundwork: `~/philips_mri_evidence/mri4/`).
+cutover replays the cached day, the trace's systems come from the job's system list). **Codex round 9 fixed**
+(§9.15, 2026-12-30: 0 P1, 2 P2, 2 P3; a line's date must be a calendar date and its only date). Next: a re-check of
+the two round-9 P2s only (`REVIEW-MRI-ROUND10-HANDOFF.md`), then the prod rollout, then MRI-4 findings (groundwork:
+`~/philips_mri_evidence/mri4/`).
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -998,6 +1000,35 @@ stat). Each run hashes each file's prefix once, in 1 MiB chunks.
 **Accepted, not changed:** a mark that does not hold replays the whole file; a key of another type under the mark name
 reads as absent and makes every checkpoint fail (logged each run) until it is removed; readings dated before the cached
 day placed before it in a replaced file are not read at cutover (the device writes in date order).
+
+### 9.15 Codex review round 9 (`REVIEW-MRI-ROUND9-CODEX.md`, 0 P1 / 2 P2 / 2 P3): what changed, 2026-12-30
+
+All 4 round-8 findings closed (the prefix hash and raw-byte checks passed Codex's probes). The 4 new ones, all
+accepted. Both P2s chose the cutover date of an unmarked cache. A line's date (`monitor_read.js` `date_key`) is now
+read from **every** date-shaped token in it:
+- no token: no date;
+- every token a calendar date and all the same date: that date;
+- otherwise (an impossible date, or two different dates): **unknown**.
+
+An unknown cached date reads the whole file; an unknown file line starts the read. Both err toward duplicates.
+
+| Finding | Change |
+|---|---|
+| **P2-1** an impossible cached date (`2026-13-01`, 32 December) sorted as a date; a month token `JanX` read as January | `calendar` checks month 1–12 and the day against the month's length (leap years included). The day-first month is a whole token: an English abbreviation or full name of any case, or a number. Test: Codex's inputs, cached and in the file |
+| **P2-2** a trailing ISO date overrode the leading day-first date the parser uses | All tokens are read; two different dates make the line unknown. Test: Codex's two inputs (a second date on an incoming line, and on the cached line); the same date twice is that date |
+| **P3-1** the exported `cas_monitor_line` wrote a mark without `p`, then read it as bad | The writer refuses a mark `parse_mark` would not read back (`complete_mark`) before EVAL. Test: incomplete marks write neither key; a complete one reads back |
+| **P3-2** a key with a line break could forge a systems line; an old-format trace's systems lines were trusted | Every trace record is one line: CR, LF, U+2028/2029 and backslash are escaped. The run list is `-- run-systems v1:`, and `systems_of` returns null without one. `tooling/parity_check.js` refuses such a trace (exit 2). Tests: a forged key; an old trace; parity in a child process with the pool stubbed |
+
+**Also changed (Codex, noted):** `ANCHOR` takes a numeric day-first month. A file of numeric months had no line to
+cache, so its readings were read again on every run.
+
+**Checks:**
+- All 42 test files pass (the new one is `tooling/__tests__/parity_check.test.js`).
+- The round-8 real-Redis check still passes (`~/philips_mri_evidence/mri2/review9/redis_cas_rerun.out`).
+- Round-9 mutations: **15 of 15 caught** (`review9/mutate.js`).
+
+**Accepted, not changed:** as in §9.14. In addition, a line holding a date-shaped token that is not its reading's date
+(for example, in a scan name) can start the cutover read earlier (duplicates).
 
 ---
 
