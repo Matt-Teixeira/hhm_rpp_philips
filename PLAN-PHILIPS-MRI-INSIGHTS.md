@@ -14,9 +14,9 @@ aggregate path fails closed). **Codex round 7
 fixed** (§9.13, 2026-12-30: 1 P1, 4 P2, 4 P3; one trusted boundary, the mark, and replay from the cached time
 otherwise). **Codex round 8 fixed** (§9.14, 2026-12-30: 1 P1, 2 P2, 1 P3; the mark carries a prefix hash, the
 cutover replays the cached day, the trace's systems come from the job's system list). **Codex round 9 fixed**
-(§9.15, 2026-12-30: 0 P1, 2 P2, 2 P3; a line's date must be a calendar date and its only date). Next: a re-check of
-the two round-9 P2s only (`REVIEW-MRI-ROUND10-HANDOFF.md`), then the prod rollout, then MRI-4 findings (groundwork:
-`~/philips_mri_evidence/mri4/`).
+(§9.15, 2026-12-30: 0 P1, 2 P2, 2 P3; a line's date must be a calendar date and its only date). **Codex round-10
+re-check fixed; review CLOSED** (§9.16, 2026-12-30: overlapping dates, the writer's mark copy). Next: the prod
+rollout, then MRI-4 findings (groundwork: `~/philips_mri_evidence/mri4/`).
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -1029,6 +1029,22 @@ cache, so its readings were read again on every run.
 
 **Accepted, not changed:** as in §9.14. In addition, a line holding a date-shaped token that is not its reading's date
 (for example, in a scan name) can start the cutover read earlier (duplicates).
+
+### 9.16 Codex re-check round 10 (`REVIEW-MRI-ROUND10-CODEX.md`): what changed, 2026-12-30; review closed
+
+Round-9 P2-1 and P3-2 closed. Two still open, both fixed:
+
+| Finding | Change |
+|---|---|
+| **P2-2** overlapping dates (`01-01-2026-12-10`: 1 January 2026 and 10 December 2026 share digits) — the consuming matcher read only the first | `DATE_TOKEN` is zero-width (a lookahead), so a candidate is tried at every offset. Every date the parsers could take is now among the candidates, and any disagreement makes the line's date unknown. Tests: Codex's three inputs at read level, and the file-line and cached-line cases end to end (real reader, real parser, the job, a second capture) |
+| **P3-1** the exported writer validated the caller's mark, then serialized it after an await | The four fields are copied once; the copy is validated and serialized, and all arguments are built before the first await (`enc` copies Buffer bytes). Test: the mark changed after the call, and a getter giving two answers |
+
+**Checks:** all 42 test files pass; round-10 mutations 5 of 5 caught (`~/philips_mri_evidence/mri2/review10/`).
+
+**Review closed.** No P1 since round 8. The last two rounds found edges of the one-time cutover step on synthetic
+inputs, and each is now a test. The candidate set is a superset of the parsers' date fields, so a later edge of this
+kind can only add duplicates. Further checking moves to the prod rollout: the first run's duplicates and `.pos` keys,
+the dry run and parity.
 
 ---
 
