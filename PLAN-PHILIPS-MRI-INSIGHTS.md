@@ -12,8 +12,9 @@ round 5 fixed** (§9.11, 2026-12-29: 1 P1, 6 P2, 2 P3; complete monitor lines on
 6 fixed** (§9.12, 2026-12-29: 1 P1, 6 P2, 1 P3; the conditional checkpoint, a failed mark replays the file, the
 aggregate path fails closed). **Codex round 7
 fixed** (§9.13, 2026-12-30: 1 P1, 4 P2, 4 P3; one trusted boundary, the mark, and replay from the cached time
-otherwise). Next: Codex round 8 (`REVIEW-MRI-ROUND8-HANDOFF.md`, the round-7 changes only), then the prod rollout,
-then MRI-4 findings (groundwork: `~/philips_mri_evidence/mri4/`).
+otherwise). **Codex round 8 fixed** (§9.14, 2026-12-30: 1 P1, 2 P2, 1 P3; the mark carries a prefix hash, the
+cutover replays the cached day, the trace's systems come from the job's system list). Next: the prod rollout, then
+MRI-4 findings (groundwork: `~/philips_mri_evidence/mri4/`).
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -962,6 +963,41 @@ anything is parsed. The §9.12 rows for P2-2 and P2-4 are replaced by the rows h
 file; a file whose failed mark cannot be reset waits for the next run; a key of another type under the mark name reads
 as absent and makes every checkpoint fail (logged each run) until it is removed; readings older than the cached time
 placed before it in a replaced file are not read (the device writes in time order).
+
+### 9.14 Codex review round 8 (`REVIEW-MRI-ROUND8-CODEX.md`, 1 P1 / 2 P2 / 1 P3): what changed, 2026-12-30
+
+6 of the 9 round-7 findings closed; the 3 still open and the 1 new one, all accepted. **The mark now proves the bytes
+before it**: `p` = sha1 of file bytes [0, pos). A file that was truncated, replaced, rewritten or regrown cannot satisfy
+an old mark again, whether or not anything was written in between. The reset step of §9.13 (P2-1) is therefore gone.
+The §9.13 rows for P1-1, P2-1 and P2-2 are replaced by the rows here.
+
+| Finding | Change |
+|---|---|
+| **P1-1** an ID-shaped token in a description or monitor value reached the trace's systems line and parity's system filter | `recordPg` writes no system ids. `index.js` records the systems the run processes (after `ONLY_SME`) once, through `note_systems` (dry run only; only `SME` + 5 digits). `tooling/parity_check.js` reads only those lines (`systems_of`). Test: a payload token in bound JSON and in a `pgp.helpers.insert` description appears in neither the trace nor `systems_of` |
+| **P2-1** the cutover compared a helium value as an hour; a `Dec` line was skipped by the upper-case month matcher | No mark: from the first complete line dated on or after the cached line's **date** (`date_key`, `from_date`): the whole cached day is read again. ISO and day-first dates are compared as dates; the month is a name of any case or a number; a date-shaped token that cannot be read starts the read; no readable date in the cached line reads the whole file. `ANCHOR` takes a month of any case. Test: helium 80 cached, 79 the same day and 78 the next are both read |
+| **P2-2** a failed reset (or a read error before it) left a proven-wrong position that held again after regrowth | The prefix hash: `mark_holds` also requires bytes [0, pos) to hash to `p`; a marked read carries the hash forward (continued over the new bytes, not re-read); a whole, lost or since read hashes the buffer it has. A mark that does not hold reads the whole file and is replaced by that read's checkpoint; until then it cannot hold. A checkpoint without a prefix is refused. Test: Codex's B, B, A → truncate → regrow X, A, Y sequence (header, B and empty shrinks), with no write in between; an append holds; an in-place rewrite before the mark is refused |
+| **P3-1** a non-UTF-8 stored value could never be matched by the conditional write | The read is one `MGET` with `returnBuffers`; `expect` keeps the raw Buffers and the presence tag is prefixed to the bytes; the line is decoded separately. Test (fake and real Redis): a `0xff` mark and line are replaced by the next checkpoint; the decoded form is refused |
+
+Cost of the prefix hash: monitor files on the prod disk are 90 MB in all (622 files, the largest 4.2 MB; read-only
+stat). Each run hashes each file's prefix once, in 1 MiB chunks.
+
+**Checks:**
+- All 41 test files pass (the reader, helper, cache, aggregate and dry-run suites extended with each of the round-8
+  inputs).
+- **Real Redis** (`~/philips_mri_evidence/mri2/review8/redis_cas.js`, Redis 6.0): `0xff` line and mark through
+  node-redis 4 Buffers (decoded expectation `changed`, raw bytes `ok`); the interleaving and empty-vs-absent cases with
+  Buffers; `read_monitor` over a real file with real checkpoints (whole → mark → append holds → same-length rewrite
+  `lost` → replaced mark holds); the dry-run guard records a Buffer EVAL without sending it.
+- Round-8 mutations: **20 of 21 caught** (`review8/mutate.js`). The one left is equivalent: the check that `p` is a
+  non-empty string only saves hashing, as an absent `p` never equals a digest.
+- No insight code changed; the PG14 rehearsal stands as in §9.11.
+
+**At cutover** (the first run after the merge): each file re-reads its cached day (duplicates in
+`mag.philips_mri_json`, never a skip), and the first stored read writes the mark with its prefix hash.
+
+**Accepted, not changed:** a mark that does not hold replays the whole file; a key of another type under the mark name
+reads as absent and makes every checkpoint fail (logged each run) until it is removed; readings dated before the cached
+day placed before it in a replaced file are not read at cutover (the device writes in date order).
 
 ---
 
