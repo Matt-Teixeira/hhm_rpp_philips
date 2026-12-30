@@ -27,6 +27,10 @@ const SKIP = new Set(["util.app_run_logs", "alert.offline_hhm_conn"]);
   // only count rows for the systems this dry run touched.
   // the systems the run processed, as index.js recorded them (never ids found in SQL or values: Codex MRI round 8 P1-1)
   const systems = require("../util/dry_run").systems_of(text);
+  if (systems === null) {
+    console.error(`${file}: no run-systems record (a trace from before this version, or not from index.js): not compared`);
+    process.exit(2);
+  }
   for (const line of text.split("\n")) {
     const m = line.match(/^-- \[pg\.\w+\] INSERT (\S+)(?: \(~(\d+) rows\))?/);
     if (!m) continue;

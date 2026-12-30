@@ -1,6 +1,6 @@
 "use strict";
 // Monitor reads by byte position (data_acquisition/monitor_read.js; Codex MRI round 4 P1.1, P2.7; round 5 P2-1, P2-2,
-// P2-4; round 6 P2-2 to P2-5; round 7 P2-1, P2-2, P3-1, P3-3; round 8 P2-1, P2-2, P3-1). Real files in a temp folder; the REAL Redis helper over an in-memory client (fake_redis:
+// P2-4; round 6 P2-2 to P2-5; round 7 P2-1, P2-2, P3-1, P3-3; round 8 P2-1, P2-2, P3-1; round 9 P2-1, P2-2). Real files in a temp folder; the REAL Redis helper over an in-memory client (fake_redis:
 // MGET and the checkpoint EVAL), the logger stubbed.
 const test = require("node:test");
 const assert = require("assert");
@@ -192,6 +192,44 @@ test("round 7 P2-2 / round 8 P2-1: no mark (the old reader's cache): every readi
   // ISO and day-first in one file: compared as dates
   r = await run("he4.dat", ["09-Dec-2026 81", L("21:00:00", 5), `2026-12-10${T}00:00:01${T}0${T}6`], "10-Dec-2026 80");
   assert.deepStrictEqual(body(r), [`2026-12-10${T}00:00:01${T}0${T}6`], "2026-12-09 is before 10-Dec-2026; 2026-12-10 is not");
+});
+
+// Codex MRI round 9: the cached line's date, and each file line's, must be a calendar date and the only date in the line
+test("round 9 P2-1 / P2-2: an impossible or ambiguous date is unknown: a cached one reads the whole file, a file line's starts the read", async () => {
+  const run = async (name, arr, cached) => read_monitor(file(name, lines(arr)), legacy_of(cached));
+  const D = (d, v) => `${d}${T}21:00:00${T}0${T}${v}`;
+  // P2-1: an impossible cached date (month 13, 32 December): the whole file
+  for (const bad of ["2026-13-01", "2026-12-32", "2026-02-29"]) {
+    const r = await run("iv1.dat", [D("2026-12-29", 7), D("2027-01-01", 8)], D(bad, 1));
+    assert.deepStrictEqual([r.mode, body(r)], ["lost", [D("2026-12-29", 7), D("2027-01-01", 8)]], bad);
+  }
+  for (const bad of ["10-JanX-2026 80", "31-Nov-2026 80", "10-13-2026 80", "00-Dec-2026 80"]) {
+    const r = await run("iv2.dat", ["09-Dec-2026 81", "10-Dec-2026 79"], bad);
+    assert.deepStrictEqual([r.mode, body(r).length], ["lost", 2], bad);
+  }
+  // a leap day is a date
+  let r = await run("iv3.dat", ["28-Feb-2028 1", "29-Feb-2028 2", "01-Mar-2028 3"], "29-Feb-2028 9");
+  assert.deepStrictEqual([r.mode, body(r)], ["since", ["29-Feb-2028 2", "01-Mar-2028 3"]]);
+  // a full month name, any case, is a month
+  r = await run("iv4.dat", ["09-December-2026 81", "10-DECEMBER-2026 79"], "10-Dec-2026 80");
+  assert.deepStrictEqual(body(r), ["10-DECEMBER-2026 79"]);
+  // P2-1: an impossible file date ("JanX", Codex's input) starts the read before a valid later one
+  r = await run("iv5.dat", ["09-Dec-2026 81", "10-JanX-2026 79", "11-Dec-2026 78"], "10-Dec-2026 80");
+  assert.deepStrictEqual(body(r), ["10-JanX-2026 79", "11-Dec-2026 78"]);
+  // P2-2: a second, different date after the value (Codex's input): unknown, so read from there
+  r = await run("am1.dat", ["09-Dec-2026 81", "10-Dec-2026 79 2025-01-01", "11-Dec-2026 78"], "10-Dec-2026 80");
+  assert.deepStrictEqual(body(r), ["10-Dec-2026 79 2025-01-01", "11-Dec-2026 78"]);
+  // P2-2: the cached line carries a second date: the whole file
+  r = await run("am2.dat", ["09-Dec-2026 81", "10-Dec-2026 79", "11-Dec-2026 78"], "10-Dec-2026 80 2026-12-11");
+  assert.deepStrictEqual([r.mode, body(r).length], ["lost", 3]);
+  // the same date twice is that date
+  r = await run("am3.dat", ["09-Dec-2026 81 2026-12-09", "10-Dec-2026 79 2026-12-10"], "10-Dec-2026 80 2026-12-10");
+  assert.deepStrictEqual([r.mode, body(r)], ["since", ["10-Dec-2026 79 2026-12-10"]]);
+  // a numeric-month file has a line to cache (round 9, noted: it was read again on every run)
+  r = await run("nm.dat", ["09-12-2026 81", "10-12-2026 79"], "10-12-2026 80");
+  assert.deepStrictEqual([body(r), r.line], [["10-12-2026 79"], "10-12-2026 79"]);
+  const { date_key } = require("../monitor_read");
+  assert.deepStrictEqual([date_key("no date"), date_key("2026-12-09 x"), date_key("10-dec-2026 x")], [null, { k: [2026, 12, 9] }, { k: [2026, 12, 10] }]);
 });
 
 // Randomised: appends (repeats of the cached line, equal times, NULs, CRs, lines split across writes: CR and LF apart,

@@ -13,8 +13,9 @@
 //   lost   a mark that is stored but does not hold, or cannot be used: the whole file (duplicates, never a skip).
 //   since  no mark at all (the old reader's cache, once, at cutover): from the first complete line whose device DATE is
 //          on or after the cached line's date, to the end (round 8 P2-1: the whole cached day; the number after a
-//          day-first date is a value in some files, not an hour). A date-shaped token that cannot be read starts the
-//          read too. No readable date in the cached line: the whole file.
+//          day-first date is a value in some files, not an hour). A line whose date is unknown (a date-shaped token
+//          that is not a calendar date, or two different dates: round 9) starts the read too. A cached line whose
+//          date is unknown, or that has none: the whole file.
 //   whole  nothing cached.
 const fsp = require("node:fs").promises;
 const crypto = require("node:crypto");
@@ -24,8 +25,9 @@ const MAX_LINE = 16 * 1024 * 1024; // a mark spanning more than this is not a mo
 const CHUNK = 1024 * 1024; // prefix hashing reads this much at a time
 
 // The device time get_redis_line matches out of a cached line (the anchor; also the test for a line to cache). The
-// day-first form takes a month of any case (round 8 P2-1: "Dec" and "DEC" both parse).
-const ANCHOR = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\d+-[A-Za-z]+-\d{4}\s+(-)?\d+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d+/;
+// day-first form takes a month of any case (round 8 P2-1: "Dec" and "DEC" both parse) or a number (round 9: a file
+// of numeric months had no line to cache, so its readings were read again on every run).
+const ANCHOR = /\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\d+-(?:[A-Za-z]+|\d{1,2})-\d{4}\s+(-)?\d+|\d{4}-\d{2}-\d{2}\s+\d{2}:\d+/;
 
 const strip_nul = (s) => (typeof s === "string" ? s.replace(/\u0000/g, "") : s);
 const norm = (s) => strip_nul(String(s)).trim();
@@ -60,20 +62,35 @@ function last_anchor(buf) {
   return null;
 }
 
-// A line's device date: { k: [Y, M, D] }, { unknown: true } (date-shaped but not readable), or null (none). The two
-// shapes the monitor parsers accept: 2026-12-09, and 10-Dec-2026 (the month a name of any case, or a number).
-const ISO_D = /(\d{4})-(\d{2})-(\d{2})/;
-const DMY_D = /(\d{2})-(\w+)-(\d{4})/;
+// A line's device date: { k: [Y, M, D] }, { unknown: true }, or null (no date-shaped token). The two shapes the
+// monitor parsers accept: 2026-12-09, and 10-Dec-2026 (the month an English name or abbreviation of any case, or a
+// number). Every date-shaped token in the line is read (round 9 P2-2: the parser takes one of them, not always the
+// first ISO one); any that is not a calendar date (round 9 P2-1: month 13, 32 December, "JanX"), or two that differ,
+// make the line's date unknown: the boundary cannot be established, so the read is conservative.
+const DATE_TOKEN = /(\d{4})-(\d{2})-(\d{2})|(\d{2})-(\w+)-(\d{4})/g;
 const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const MONTH_NAMES = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
+function month_of(tok) {
+  if (/^\d{1,2}$/.test(tok)) return Number(tok);
+  const u = tok.toUpperCase();
+  const i = MONTHS.indexOf(u);
+  return i >= 0 ? i + 1 : MONTH_NAMES.indexOf(u) + 1; // 0: not a month
+}
+function calendar(y, m, d) {
+  if (!(m >= 1 && m <= 12 && d >= 1)) return null;
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return d <= last ? [y, m, d] : null;
+}
 function date_key(text) {
   const s = strip_nul(String(text));
-  let m = ISO_D.exec(s);
-  if (m) return { k: [Number(m[1]), Number(m[2]), Number(m[3])] };
-  m = DMY_D.exec(s);
-  if (!m) return null;
-  const mon = /^\d{1,2}$/.test(m[2]) ? Number(m[2]) : MONTHS.indexOf(m[2].slice(0, 3).toUpperCase()) + 1;
-  if (!(mon >= 1 && mon <= 12)) return { unknown: true };
-  return { k: [Number(m[3]), mon, Number(m[1])] };
+  let found = null;
+  for (const m of s.matchAll(DATE_TOKEN)) {
+    const k = m[1] !== undefined ? calendar(Number(m[1]), Number(m[2]), Number(m[3])) : calendar(Number(m[6]), month_of(m[5]), Number(m[4]));
+    if (!k) return { unknown: true };
+    if (found && (found[0] !== k[0] || found[1] !== k[1] || found[2] !== k[2])) return { unknown: true };
+    found = k;
+  }
+  return found ? { k: found } : null;
 }
 // a is on or after b
 function not_before(a, b) {

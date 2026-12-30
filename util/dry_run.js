@@ -40,6 +40,7 @@ const REDIS_PASSTHROUGH = new Set([
 const stats = { pg: {}, redis: {}, files: [] };
 let outFile = null;
 
+const ESC = { "\r": "\\r", "\n": "\\n", "\u2028": "\\u2028", "\u2029": "\\u2029", "\\": "\\\\" };
 function out(line) {
   if (!outFile) {
     const dir = path.join(process.cwd(), "dry_run_output");
@@ -48,7 +49,9 @@ function out(line) {
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
     outFile = path.join(dir, `${job}.${ts}.sql`);
   }
-  fs.appendFileSync(outFile, line + "\n");
+  // one record per line: a line break inside a key or a path is escaped, so no value can start a record of its own
+  // (round 9 P3-2)
+  fs.appendFileSync(outFile, String(line).replace(/[\r\n\u2028\u2029\\]/g, (c) => ESC[c]) + "\n");
 }
 
 function queryText(q) {
@@ -116,18 +119,23 @@ function recordPg(method, q, values) {
 function note_systems(ids) {
   if (!isDryRun()) return;
   const ok = [...new Set((ids || []).map(String).filter((id) => SYSTEM_ID.test(id)))].sort();
-  out(`-- systems: ${ok.join(" ")}`);
+  out(`${RUN_SYSTEMS} ${ok.join(" ")}`);
 }
 const SYSTEM_ID = /^SME\d{5}$/;
+// the record of the run's systems; versioned, so a trace written before round 9 (whose "-- systems:" lines came from
+// SQL text and values) is never read as one (round 9 P3-2)
+const RUN_SYSTEMS = "-- run-systems v1:";
 
-// -> the systems a trace's note_systems lines list (tooling/parity_check.js)
+// -> the systems a trace's run-systems records list, or null when it has none (tooling/parity_check.js refuses it)
 function systems_of(text) {
-  const out = new Set();
+  const found = new Set();
+  let any = false;
   for (const line of String(text).split("\n")) {
-    if (!line.startsWith("-- systems:")) continue;
-    for (const id of line.slice("-- systems:".length).trim().split(/\s+/)) if (SYSTEM_ID.test(id)) out.add(id);
+    if (!line.startsWith(RUN_SYSTEMS + " ") && line !== RUN_SYSTEMS) continue;
+    any = true;
+    for (const id of line.slice(RUN_SYSTEMS.length).trim().split(/\s+/)) if (SYSTEM_ID.test(id)) found.add(id);
   }
-  return [...out].sort();
+  return any ? [...found].sort() : null;
 }
 
 function guardPg(db) {

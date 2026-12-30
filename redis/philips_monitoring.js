@@ -79,7 +79,7 @@ const enc = (v) => (v === null || v === undefined ? "0" : Buffer.isBuffer(v) ? B
 // -> "ok" (written), "changed" (the keys no longer hold `expect`: nothing written, logged W) or "failed" (logged E)
 async function cas_monitor_line(sme, file, expect, line, mark, run_log) {
   const note = { sme, file, line_length: typeof line === "string" ? line.length : null };
-  if (typeof line !== "string" || line === "" || !mark || !expect) return "failed";
+  if (typeof line !== "string" || line === "" || !complete_mark(mark) || !expect) return "failed";
   let redisClient = null;
   try {
     redisClient = await initRedis();
@@ -99,6 +99,9 @@ async function cas_monitor_line(sme, file, expect, line, mark, run_log) {
   }
 }
 
+// a mark parse_mark reads back as written (round 9 P3-1: a mark without p was written, then read as bad)
+const complete_mark = (m) => !!m && Number.isSafeInteger(m.pos) && Number.isSafeInteger(m.start) && m.start >= 0 && m.pos > m.start &&
+  typeof m.h === "string" && m.h !== "" && typeof m.p === "string" && m.p !== "";
 const mark_value = (mark) => JSON.stringify({ pos: mark.pos, start: mark.start, h: mark.h, p: mark.p });
 
 // The RMMU file name is the cached VALUE: notes carry the key's parts only (Codex MRI round 4 P3.1).

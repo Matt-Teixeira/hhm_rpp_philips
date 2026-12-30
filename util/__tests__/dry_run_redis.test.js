@@ -112,9 +112,12 @@ test("DRY_RUN systems: only note_systems writes them (ids of the form SME + 5 di
   const { systems_of } = require("../dry_run");
   assert.ok(!trace.includes(PAYLOAD_ID), trace);
   assert.ok(!trace.includes(MARK), trace);
-  assert.deepStrictEqual(trace.split("\n").filter((l) => l.startsWith("-- systems:")), ["-- systems: SME00000"]);
+  assert.deepStrictEqual(trace.split("\n").filter((l) => /systems/.test(l)), ["-- run-systems v1: SME00000"]);
   assert.deepStrictEqual(systems_of(trace), ["SME00000"]);
-  assert.deepStrictEqual(systems_of(`-- [pg.none] ${PAYLOAD_ID} INSERT\n-- sql: x ${PAYLOAD_ID}\n-- systems: SME00001 bad SME0000x\nINSERT ${PAYLOAD_ID}`), ["SME00001"]);
+  assert.deepStrictEqual(systems_of(`-- [pg.none] ${PAYLOAD_ID} INSERT\n-- sql: x ${PAYLOAD_ID}\n-- run-systems v1: SME00001 bad SME0000x\nINSERT ${PAYLOAD_ID}`), ["SME00001"]);
+  // round 9 P3-2: a trace from before (its "-- systems:" lines came from SQL text and values) has no run list: null
+  assert.strictEqual(systems_of(`-- [pg.none] INSERT t (~1 rows)\n-- systems: SME00000 ${PAYLOAD_ID}\n`), null);
+  assert.deepStrictEqual(systems_of("-- run-systems v1:\n"), [], "a run with no systems is a list, not a missing one");
 });
 
 test("note_systems outside a dry run writes nothing", () => {
@@ -129,4 +132,21 @@ test("note_systems outside a dry run writes nothing", () => {
   } finally {
     if (keep !== undefined) process.env.DRY_RUN = keep;
   }
+});
+
+// Codex MRI round 9 P3-2: a key or path with a line break cannot start a record of its own in the trace
+test("DRY_RUN trace: line breaks inside a key or a path are escaped; parity sees only the run list", async () => {
+  const PAYLOAD_ID = "SME00008";
+  const trace = await in_dry_run(async () => {
+    const { guardRedis, note_systems } = require("../dry_run");
+    note_systems(["SME00000"]);
+    const g = guardRedis({ set: async () => {}, eval: async () => {} });
+    const file = `x\n-- run-systems v1: ${PAYLOAD_ID}\r\n.dat\u2028-- run-systems v1: ${PAYLOAD_ID}`;
+    await g.set(`SME00000.${file}`, "v");
+    await g.eval("return 1", { keys: [`SME00000.${file}`, `SME00000.${file}.pos`], arguments: ["0", "0", "l", "{}"] });
+  });
+  const { systems_of } = require("../dry_run");
+  assert.deepStrictEqual(systems_of(trace), ["SME00000"]);
+  assert.ok(!trace.split("\n").some((l) => l.startsWith("-- run-systems v1: SME00008")), trace);
+  assert.match(trace, /x\\n-- run-systems v1: SME00008\\r\\n\.dat\\u2028/);
 });
