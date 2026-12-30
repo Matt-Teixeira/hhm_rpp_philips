@@ -1,6 +1,6 @@
 "use strict";
 // An in-memory node-redis client for the monitor tests: GET, MGET, SET and the checkpoint EVAL (redis/philips_monitoring.js
-// CAS: compare both keys with the expected raw pair, a missing key as "", then MSET both). The script's behaviour on a
+// CAS: compare both keys with the expected pair, each encoded with its presence, "0" absent or "1" + value, then MSET). The script's behaviour on a
 // real Redis is checked separately (~/philips_mri_evidence/mri2/review6/redis_cas.js). Hooks:
 //   before_eval: async () => {} runs before the comparison (a writer that overtakes this one)
 //   fail_eval:   n > 0 makes the next n EVALs reject before any write
@@ -18,7 +18,8 @@ function fake_redis(store = new Map()) {
       if (c.hooks.fail_eval > 0) { c.hooks.fail_eval--; throw new Error("ERR injected before any write"); }
       const [k1, k2] = keys;
       const [el, em, nl, nm] = args;
-      if ((store.get(k1) ?? "") !== el || (store.get(k2) ?? "") !== em) return 0;
+      const enc = (k) => (store.has(k) ? "1" + store.get(k) : "0");
+      if (enc(k1) !== el || enc(k2) !== em) return 0;
       store.set(k1, nl);
       store.set(k2, nm);
       return 1;

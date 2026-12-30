@@ -1,6 +1,7 @@
 const {
   getRedisLine,
-  cas_monitor_line
+  cas_monitor_line,
+  mark_value
 } = require("../redis/philips_monitoring");
 const { read_monitor, line_hash, strip_nul, ANCHOR } = require("./monitor_read");
 const execLastMod = require("../read/exec-file_last_mod");
@@ -71,8 +72,8 @@ class PHILIPS_MRI_MONITORING {
   // with_line: { anchor, line, mark, mark_state, expect } (undefined on failure). line: the cached line without NULs or
   // a trailing CR (null: nothing cached, read the whole file). mark_state (Codex MRI round 6 P2-2, P2-3): "valid" (mark
   // { pos, start } written with this line; {0, 0} is the reset mark), "none" (no mark stored: the old reader's cache)
-  // or "bad" (a mark is stored but unparseable, or written with another line: the next read replays the file).
-  // expect: the raw pair as read, for the conditional checkpoint.
+  // or "bad" (a mark is stored but unparseable, or written with another line: it is reset and the file replayed).
+  // expect: the raw pair as read (null: absent), for the conditional checkpoint.
   async get_redis_line(file, with_line = false) {
     let note = {
       job_id: this.job_id,
@@ -105,7 +106,7 @@ class PHILIPS_MRI_MONITORING {
       null
     );
 
-    const expect = cached.expect || { line: cached.line ?? "", mark: "" };
+    const expect = cached.expect || { line: cached.line ?? null, mark: null };
     if (last_line === null || last_line === "") return with_line ? { anchor: null, line: null, mark: null, mark_state: null, expect } : null;
 
     const matched_last_line = last_line.match(ANCHOR);
@@ -134,7 +135,7 @@ class PHILIPS_MRI_MONITORING {
       if (!with_line) return null;
     }
 
-    if (!with_line) return matched_last_line[0];
+    if (!with_line) return matched_last_line ? matched_last_line[0] : null; // round 7 P3-3: a valid mark, no time
     return { anchor: matched_last_line ? matched_last_line[0] : null, line, mark: valid ? { pos: m.pos, start: m.start } : null, mark_state, expect };
   }
 
@@ -172,10 +173,12 @@ class PHILIPS_MRI_MONITORING {
     }
   }
 
-  // cached: get_redis_line(file, true) (line null: the whole file). -> the read ({ text, line, start, pos }) of the
-  // complete lines after the cached one; null: there are none; undefined: the file could not be read (the caller keeps
-  // the pointer). Nothing from the cached line reaches a command, a note or an error (Codex MRI round 4 P1.1).
-  // file_name: the cache key's file part, for the idle checkpoint (round 6 P2-2 to P2-4)
+  // cached: get_redis_line(file, true) (line null: the whole file). -> the read ({ text, line, start, pos, expect }) of
+  // the complete lines after the cached one; expect: the cache pair the checkpoint must find (the reset pair after a
+  // failed mark). null: there are none; false: a failed mark could not be reset (the file is skipped this run, logged);
+  // undefined: the file could not be read (the caller keeps the pointer). Nothing from the cached line reaches a
+  // command, a note or an error (Codex MRI round 4 P1.1).
+  // file_name: the cache key's file part, for the reset (round 7 P2-1)
   async get_monitor_delta(complete_file_path, cached, file_name = null) {
     let note = {
       job_id: this.job_id,
@@ -193,10 +196,13 @@ class PHILIPS_MRI_MONITORING {
         null
       );
       const read = await read_monitor(complete_file_path, cached);
+      read.expect = cached ? cached.expect : undefined;
 
-      // A stored position that does not hold the cached line: the file was rotated, replaced, truncated or rewritten,
-      // or the position belongs to another line (a rollback to the old reader writes the line only). The file is read
-      // whole (Codex MRI round 6 P2-2: text cannot prove which copy of a line was stored).
+      // A stored position that does not hold the cached line (the file was rotated, replaced, truncated or
+      // rewritten), or a mark that cannot be used (unparseable, or written with another line: a rollback to the old
+      // reader writes the line only). Before anything is parsed, the mark is replaced by the reset mark, conditionally
+      // (Codex MRI round 7 P2-1): a position proven wrong is never trusted again, whatever happens to this capture's
+      // rows. The checkpoint then expects the reset pair. A reset that is not written: the file waits for the next run.
       if (read.mark_failed) {
         await addLogEvent(
           W,
@@ -204,42 +210,34 @@ class PHILIPS_MRI_MONITORING {
           "PHILIPS_MRI_MONITORING: get_monitor_delta",
           det,
           { job_id: this.job_id, sme: this.sme, file: complete_file_path, mode: read.mode,
-            message: "Cached position does not hold the cached line (replaced, truncated or rewritten): reading the whole file" },
+            message: "Cached position does not hold the cached line (replaced, truncated or rewritten): resetting it and reading the whole file" },
           null
         );
+        const line = cached.expect && typeof cached.expect.line === "string" ? cached.expect.line : null;
+        const reset = { pos: 0, start: 0, h: line_hash(cached.line) };
+        const r = file_name && line ? await cas_monitor_line(this.sme, file_name, cached.expect, line, reset, this.run_log) : "failed";
+        if (r !== "ok") {
+          await addLogEvent(W, this.run_log, "PHILIPS_MRI_MONITORING: get_monitor_delta", det,
+            { job_id: this.job_id, sme: this.sme, file: complete_file_path, result: r,
+              message: "Cached position could not be reset: the file is skipped this run" }, null);
+          return false;
+        }
+        read.expect = { line, mark: mark_value(reset) };
       } else if (read.mode === "lost") {
-        // An unmarked cache whose line and time are not in the file (Codex MRI-1-2 P2.10): rotated, replaced or
-        // scrolled out. Every line in it is unread, so it is read whole (as for a new system).
+        // An unmarked cache with no device time in its line: every line in the file is read (as for a new system).
         await addLogEvent(
           W,
           this.run_log,
           "PHILIPS_MRI_MONITORING: get_monitor_delta",
           det,
           { job_id: this.job_id, sme: this.sme, file: complete_file_path,
-            message: "Cached line not found in the file (rotated, replaced or scrolled out): reading the whole file" },
+            message: "No usable time in the cached line: reading the whole file" },
           null
         );
       }
 
-      // null: no complete line to read. The boundary this read resolved is still stored, conditionally (Codex MRI
-      // round 6 P2-2, P2-3, P2-4): an unmarked cache gets its boundary line and mark, so the time is not used again;
-      // a failed mark gets the reset mark (read from the start), so it cannot become usable again after a truncation.
+      // null: no complete line to read; the cache stays as it is
       if (read.text.trim() === "") {
-        if (file_name && cached && cached.expect) {
-          let cp = null;
-          if (read.verified) cp = { line: read.verified.line, start: read.verified.start, pos: read.verified.pos };
-          else if (read.mark_failed && cached.line) cp = { line: cached.line, start: 0, pos: 0 };
-          if (cp) {
-            const line = strip_nul(cp.line);
-            const r = await cas_monitor_line(this.sme, file_name, cached.expect, line,
-              { pos: cp.pos, start: cp.start, h: line_hash(line) }, this.run_log);
-            if (r !== "ok") {
-              await addLogEvent(W, this.run_log, "PHILIPS_MRI_MONITORING: get_monitor_delta", det,
-                { job_id: this.job_id, sme: this.sme, file: complete_file_path, result: r,
-                  message: "Idle checkpoint not written: the next read resolves the cache again" }, null);
-            }
-          }
-        }
         // Get file's last mod datetime
         const file_mod_datetime = await execLastMod(this.lastModPath, [
           complete_file_path

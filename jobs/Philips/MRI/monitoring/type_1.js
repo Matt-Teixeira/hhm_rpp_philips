@@ -44,8 +44,11 @@ async function type_1(System, directory) {
       );
 
       if (successful_agg) {
-        // the last line of the read that produced the stored rows (Codex MRI round 2 P2.5)
-        // conditional on the pair each read started from (Codex MRI round 6 P2-3, P2-5); a checkpoint not written
+        // The JSON row is marked processed BEFORE any checkpoint (Codex MRI round 7 P2-4): a failure here throws, no
+        // checkpoint is written, and the next capture re-reads (a duplicate row, not a capture left unprocessed behind
+        // an advanced cache).
+        await update_jsonb_state(System.run_log, System.sysConfigData.id, [date]);
+        // conditional on the pair each read must replace (Codex MRI round 6 P2-3, P2-5); a checkpoint not written
         // leaves the previous one, and the next capture re-reads (duplicates, never a skip)
         for (const c of redis_cache) {
           const r = await System.update_redis_monitor_line(c.file_name, c.line, c.pos, c.start, c.expect);
@@ -54,9 +57,6 @@ async function type_1(System, directory) {
               { ...note, file: c.file_name, result: r, message: "Monitor checkpoint not written: the next capture re-reads" }, null);
           }
         }
-        await update_jsonb_state(System.run_log, System.sysConfigData.id, [
-          date
-        ]);
       }
     }
   } catch (error) {

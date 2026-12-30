@@ -107,9 +107,9 @@ test("round 6 P2-5: a rejected write changes neither key and is \"failed\"; no l
   c.hooks.fail_eval = 1;
   await with_client(c, async (H2) => {
     const r = run();
-    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: "" }, LINE, { pos: 120, start: 80, h: "abcd" }, r), "failed");
-    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: "" }, "", { pos: 1, start: 0, h: "x" }, r), "failed");
-    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: "" }, LINE, null, r), "failed");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, LINE, { pos: 120, start: 80, h: "abcd" }, r), "failed");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, "", { pos: 1, start: 0, h: "x" }, r), "failed");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, LINE, null, r), "failed");
     assert.deepStrictEqual(Object.fromEntries(c.store), before);
     assert.strictEqual(c.evals, 1);
     assert.ok(!JSON.stringify(r.log_events).includes(MARK));
@@ -132,6 +132,18 @@ test("getRedisLine with_mark: one MGET; { line, mark, has_mark, expect }; an unp
       assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: null, has_mark: true, expect: { line: LINE, mark: bad } }, bad);
     }
     assert.strictEqual(await H2.getRedisLine("SME00000", "f.dat", r), LINE, "without with_mark: the line, as before");
-    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "g.dat", r, true), { line: null, mark: null, has_mark: false, expect: { line: "", mark: "" } });
+    assert.deepStrictEqual(await H2.getRedisLine("SME00000", "g.dat", r, true), { line: null, mark: null, has_mark: false, expect: { line: null, mark: null } });
+  });
+});
+
+test("round 7 P3-1: an absent key and an empty one differ in the conditional write (presence is encoded)", async () => {
+  const c = fake_redis(new Map([["SME00000.f.dat", "old line"], ["SME00000.f.dat.pos", ""]]));
+  await with_client(c, async (H2) => {
+    const r = run();
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, LINE, { pos: 9, start: 0, h: "ab" }, r), "changed");
+    assert.strictEqual(c.store.get("SME00000.f.dat"), "old line");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: "" }, LINE, { pos: 9, start: 0, h: "ab" }, r), "ok");
+    assert.deepStrictEqual([H2.enc(null), H2.enc(""), H2.enc("x")], ["0", "1", "1x"]);
+    assert.match(H2.CAS, /local function enc\(v\) if v then return '1' \.\. v end return '0' end/);
   });
 });

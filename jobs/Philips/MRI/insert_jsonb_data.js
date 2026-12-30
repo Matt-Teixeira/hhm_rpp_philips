@@ -74,11 +74,10 @@ async function phil_mri_monitor(System, directory) {
         continue;
       }
 
-      // { text, line, start, pos } (data_acquisition/monitor_read.js): the complete lines after the cached one (cached.line
-      // null: the whole file, a new system). null: none, the cache stays as it is (Codex MRI round 2 P2.5) apart from
-      // the idle checkpoint get_monitor_delta writes itself.
+      // { text, line, start, pos, expect } (data_acquisition/monitor_read.js): the complete lines after the cached one
+      // (cached.line null: the whole file, a new system). null: none, the cache stays as it is (Codex MRI round 2 P2.5).
       const read = await System.get_monitor_delta(complete_file_path, cached, file.file_name);
-      if (read === null) continue;
+      if (read === null || read === false) continue; // false: a failed mark could not be reset (logged)
 
       // The file could not be read: the pointer stays, the next capture retries.
       if (read === undefined) {
@@ -106,8 +105,9 @@ async function phil_mri_monitor(System, directory) {
 
       jsonData[fileName] = rows;
       // The line to cache once the rows are stored: the last one of THIS read (P2.5), not the file's tail later, with
-      // its bytes as the mark (Codex MRI round 4 P2.7) and the cache pair this read started from (round 6 P2-3).
-      if (read.line !== null) redis_cache.push({ file_name: file.file_name, line: read.line, pos: read.pos, start: read.start, expect: cached.expect });
+      // its bytes as the mark (Codex MRI round 4 P2.7) and the cache pair it must replace (round 6 P2-3; the reset pair
+      // after a failed mark, round 7 P2-1).
+      if (read.line !== null) redis_cache.push({ file_name: file.file_name, line: read.line, pos: read.pos, start: read.start, expect: read.expect });
     }
 
     // Skip db insert step if no new data was pushed into jsonData{}

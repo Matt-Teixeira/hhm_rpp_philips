@@ -1,5 +1,5 @@
 "use strict";
-// The dry-run trace (Codex MRI round 5 P1-1, round 6 P1-1): a skipped Redis write is recorded with its key and value
+// The dry-run trace (Codex MRI round 5 P1-1, round 6 P1-1, round 7 P1-1 / P3-4): a skipped Redis write is recorded with its key and value
 // LENGTHS only; the monitor checkpoint EVAL with its keys and argument lengths, nothing sent; a skipped Postgres write
 // with its parameters' SHAPE only. The WHOLE trace file is checked. Runs in a temp folder (./dry_run_output).
 const test = require("node:test");
@@ -57,7 +57,37 @@ test("DRY_RUN postgres: a skipped write records its parameters' shape only (the 
     assert.strictEqual(shape(["ab", 1, { a: MARK }]), "[<string 2>, <number>, <object 1 keys>]");
   });
   assert.ok(!trace.includes(MARK), trace);
-  assert.match(trace, /-- values: \[<string 29>, <string 8>, <object 1 keys>\]/);
-  assert.match(trace, /-- values: \[<Buffer 11 bytes>, <number>, null, <array 1>\]/);
+  assert.match(trace, /-- \[pg\.none\] INSERT mag\.philips_mri_json \(~1 rows\)\n-- sql: <\d+ chars> values: \[<string 29>, <string 8>, <object 1 keys>\]\n-- systems: SME00000\n/);
+  assert.match(trace, /values: \[<Buffer 11 bytes>, <number>, null, <array 1>\]/);
   assert.deepStrictEqual(sent, ["SELECT 1"], "only the read reached the database");
+});
+
+// Codex MRI round 7 P1-1: a statement already formatted with its values (the RMMU job's pgp.helpers.insert) has no
+// parameter array; its text is not written. The header parity_check reads (operation, table, row estimate) stays.
+test("DRY_RUN postgres: a preformatted bulk insert (pgp.helpers.insert) writes no SQL text; the parity header and systems stay", async () => {
+  const trace = await in_dry_run(async () => {
+    const { guardPg } = require("../dry_run");
+    const pgp = require("pg-promise")({ noWarnings: true });
+    const cs = new pgp.helpers.ColumnSet(["system_id", "description"], { table: { table: "philips_mri_rmmu_magnet", schema: "mag" } });
+    const sql = pgp.helpers.insert([{ system_id: "SME00001", description: `${MARK} one` }, { system_id: "SME00001", description: "two" }], cs);
+    const db = { any: async () => { throw new Error("sent"); } };
+    guardPg(db);
+    await db.any(sql);
+  });
+  assert.ok(!trace.includes(MARK), trace);
+  assert.match(trace, /-- \[pg\.any\] INSERT mag\.philips_mri_rmmu_magnet \(~2 rows\)\n-- sql: <\d+ chars>\n-- systems: SME00001\n/);
+});
+
+// Codex MRI round 7 P3-4: a raw command's first argument is not always a key (EVAL's is the script)
+test("DRY_RUN redis: a raw sendCommand records the name and argument lengths only", async () => {
+  const sent = [];
+  const trace = await in_dry_run(async () => {
+    const { guardRedis } = require("../dry_run");
+    const g = guardRedis({ sendCommand: async (a) => sent.push(a) });
+    await g.sendCommand(["EVAL", `return '${MARK}'`, "0"]);
+    await g.sendCommand(["SET", "SME00000.f.dat", `v ${MARK}`]);
+  });
+  assert.ok(!trace.includes(MARK), trace);
+  assert.match(trace, /-- \[redis\] EVAL <\d+ chars> <1 chars>\n/);
+  assert.deepStrictEqual(sent, []);
 });

@@ -95,18 +95,24 @@ function shape(v, depth = 0) {
   return `<${typeof v}>`;
 }
 
+// The SQL text is not written (Codex MRI round 7 P1-1): a job can pass a statement already formatted with its values
+// (pgp.helpers.insert), and the trace is a file on disk. Recorded: the method, the operation and table, the row
+// estimate (tooling/parity_check.js reads that header line), the statement's length, the parameters' shape, and the
+// system ids it touches (parity_check counts prod rows for those systems).
 function recordPg(method, q, values) {
   const sql = queryText(q);
   const { key, rows } = describeWrite(sql);
   const s = (stats.pg[key] = stats.pg[key] || { statements: 0, rows: 0 });
   s.statements += 1;
   s.rows += rows || 0;
-  // The parameters' SHAPE only (Codex MRI round 6 P1-1): a parameter can be device output (a monitor reading, a log
-  // message) and the trace is a file on disk. Kinds and sizes are enough to compare a dry run with a real one.
-  const valueNote = values === undefined ? "" : shape(values);
+  let systems = [];
+  try {
+    const all = sql + (values === undefined ? "" : JSON.stringify(values));
+    systems = [...new Set(all.match(/\bSME\d{5}\b/g) || [])].sort();
+  } catch (_) { /* a value that does not serialise: no systems */ }
   out(`-- [pg.${method}] ${key}${rows ? ` (~${rows} rows)` : ""}`);
-  out(sql.trim() + ";");
-  if (valueNote) out(`-- values: ${valueNote}`);
+  out(`-- sql: <${sql.length} chars>${values === undefined ? "" : ` values: ${shape(values)}`}`);
+  if (systems.length) out(`-- systems: ${systems.join(" ")}`);
   out("");
 }
 
@@ -156,6 +162,14 @@ function recordRedis(cmd, args) {
   return key;
 }
 
+// A raw command (sendCommand) in dry run: the name and each argument's length only (Codex MRI round 7 P3-4: the first
+// argument is not always a key; EVAL's is the script)
+function recordCommand(cmd, args) {
+  const name = String(cmd).toUpperCase();
+  stats.redis[name] = (stats.redis[name] || 0) + 1;
+  out(`-- [redis] ${name} ${args.map((a) => `<${String(a).length} chars>`).join(" ")}`.trimEnd());
+}
+
 // EVAL in dry run (the monitor checkpoint, redis/philips_monitoring.js): the keys and each argument's length are
 // recorded, the script is not run; 1 is "written"
 function recordEval(script, opts) {
@@ -175,7 +189,7 @@ function guardRedis(client) {
         return async (args, ...rest) => {
           const cmd = String(args[0]).toUpperCase();
           if (REDIS_READ_COMMANDS.has(cmd)) return target.sendCommand(args, ...rest);
-          recordRedis(cmd, args.slice(1));
+          recordCommand(cmd, args.slice(1));
           return cmd === "LPUSH" || cmd === "RPUSH" || cmd === "DEL" ? 0 : "OK";
         };
       }

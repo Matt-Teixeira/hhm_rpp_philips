@@ -42,8 +42,8 @@ const FILE = { file_name: "monitor_Spikes_NoisePower.dat", parsers: ["monitor_Sp
 // delta: what get_monitor_delta returns; appended: a line written after the read (no later lookup may cache it)
 const reads = [];
 // a read as monitor_read.js returns it (pos: a stand-in position after the read's last line)
-const as_read = (text) => (typeof text === "string" ? { text, line: Monitor.last_anchor_line(text), pos: 4000 + text.length, start: 3990 + text.length } : text);
-const CACHE = { anchor: "2026-12-09\t21:00:00", line: L("21:00:00", 0), mark: { pos: 120, start: 80 }, mark_state: "valid", expect: { line: "", mark: "" } };
+const as_read = (text) => (typeof text === "string" ? { text, line: Monitor.last_anchor_line(text), pos: 4000 + text.length, start: 3990 + text.length, expect: { line: null, mark: null } } : text);
+const CACHE = { anchor: "2026-12-09\t21:00:00", line: L("21:00:00", 0), mark: { pos: 120, start: 80 }, mark_state: "valid", expect: { line: null, mark: null } };
 function system(delta, appended, ...rest) { // eslint-disable-line no-unused-vars
   const cache = rest.length ? rest[0] : CACHE; // undefined = a failed read
   store.clear();
@@ -126,10 +126,11 @@ test("end to end: real reads and the real parser over appends that repeat the ca
   assert.strictEqual(JSON.parse(store.get(`SME00000.${FILE.file_name}.pos`)).pos, fs.statSync(f).size);
 });
 
-// Codex MRI round 5 P2-2 / P2-3 (round 6: the conditional checkpoint) through the job: an idle cutover from an old line-only cache, then same-time
+// Codex MRI round 5 P2-2 / P2-3 (round 6: the conditional checkpoint; round 7: the cutover reads from the cached time)
+// through the job: an idle cutover from an old line-only cache, then same-time
 // appends; and a failed cache write (neither key changes), then the next captures. Nothing is skipped; the failed
 // write's capture is read again (a duplicate), never lost.
-test("end to end: idle cutover, then a failed cache write: every reading stored, the failed capture's re-read only", async () => {
+test("end to end: cutover from the cached time, then a failed cache write: every reading stored, re-reads only", async () => {
   const fs = require("fs");
   const os = require("os");
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "pmr-e2e2-"));
@@ -141,15 +142,15 @@ test("end to end: idle cutover, then a failed cache write: every reading stored,
   store.set(`SME00000.${FILE.file_name}`, N("21:00:01", 1)); // the old reader's value: a line, no mark
   const m = new Monitor("job", { id: "SME00000", debian_server_path: base, monitoring_config: [] }, "run");
   const values = () => inserted.flatMap((j) => j.monitor_Spikes_NoisePower.map((r) => `${r.host_time}=${r.avg_noise_power_per_samp}`));
-  await type_1(m, [FILE]); // idle: nothing stored, the mark installed
-  assert.deepStrictEqual([values(), !!store.get(`SME00000.${FILE.file_name}.pos`)], [[], true]);
+  await type_1(m, [FILE]); // cutover (round 7 P2-2): from the cached time on, so the cached reading once more; the mark installed
+  assert.deepStrictEqual([values(), !!store.get(`SME00000.${FILE.file_name}.pos`)], [["21:00:01=1"], true]);
   fs.appendFileSync(f, [N("21:00:01", 2), N("21:00:02", 3)].join("\n") + "\n");
   await type_1(m, [FILE]);
-  assert.deepStrictEqual(values(), ["21:00:01=2", "21:00:02=3"]);
+  assert.deepStrictEqual(values(), ["21:00:01=1", "21:00:01=2", "21:00:02=3"]);
   R.hooks.fail_eval = 1; // the checkpoint write is rejected: neither key changes
   fs.appendFileSync(f, [N("21:00:02", 4), N("21:00:03", 5)].join("\n") + "\n");
   await type_1(m, [FILE]); // stored, but the cache write fails
   fs.appendFileSync(f, [N("21:00:03", 6), N("21:00:04", 7)].join("\n") + "\n");
   await type_1(m, [FILE]);
-  assert.deepStrictEqual(values(), ["21:00:01=2", "21:00:02=3", "21:00:02=4", "21:00:03=5", "21:00:02=4", "21:00:03=5", "21:00:03=6", "21:00:04=7"]);
+  assert.deepStrictEqual(values(), ["21:00:01=1", "21:00:01=2", "21:00:02=3", "21:00:02=4", "21:00:03=5", "21:00:02=4", "21:00:03=5", "21:00:03=6", "21:00:04=7"]);
 });

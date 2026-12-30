@@ -15,7 +15,7 @@ function stub(rel, exports) {
 }
 const MARK = "PROBEWORDzz";
 const sent = [];
-const pool = { any: async (q) => { sent.push(q); return []; }, none: async (q) => { sent.push(q); } };
+const pool = { any: async (q) => { sent.push(q); return []; }, none: async (q) => { sent.push(q); }, result: async (q) => { sent.push(q); return { rowCount: 1 }; } };
 stub("utils/db/pg-pool.js", pool);
 const fake_redis = require("./fake_redis");
 const R = fake_redis();

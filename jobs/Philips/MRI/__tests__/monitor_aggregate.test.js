@@ -15,9 +15,18 @@ function stub(rel, exports) {
 }
 const MARK = "PROBEWORDzz";
 const VALUE = "98.7654"; // a reading's value: it may reach the database, never the console or the run log
-const pg = { writes: [], fail_agg: false };
+const pg = { writes: [], fail_agg: false, prior: false, agg_rows: [], zero_rows: null };
 stub("utils/db/pg-pool.js", {
-  any: async () => [], // no aggregate yet (initialUpdate), no dates
+  // no aggregate yet (initialUpdate), no dates; pg.prior: a recent aggregate for the system (the secondary path);
+  // pg.agg_rows: aggregate rows the per-capture lookup can find (system_id; any capture instant)
+  any: async (q, v) => {
+    if (pg.prior && /SELECT system_id, host_datetime/.test(q)) return [{ system_id: v[0], host_datetime: new Date() }];
+    if (/SELECT \* FROM mag\.philips_mri_monitoring_data_agg WHERE capture_datetime = \$1/.test(q)) {
+      const by_system = /AND system_id = \$2/.test(q);
+      return (pg.agg_rows || []).filter((r) => !by_system || r.system_id === v[1]);
+    }
+    return [];
+  },
   none: async (q, values) => {
     if (pg.fail_agg && /INSERT INTO mag\.philips_mri_monitoring_data_agg/.test(q)) {
       const e = new Error(`duplicate key value violates unique constraint ${MARK}`);
@@ -27,6 +36,7 @@ stub("utils/db/pg-pool.js", {
     }
     pg.writes.push({ q, values });
   },
+  result: async (q, values) => { pg.writes.push({ q, values }); return { rowCount: pg.zero_rows && /UPDATE/.test(q) && pg.zero_rows.test(q) ? 0 : 1, command: "UPDATE" }; },
 });
 const fake_redis = require("./fake_redis");
 const R = fake_redis();
@@ -116,4 +126,61 @@ test("P2-5: a checkpoint that is not written is reported by the job (W), and the
   assert.ok(run_log.log_events.some((e) => e.type === "WARN" && e.note && /Monitor checkpoint not written/.test(e.note.message) && e.note.result === "failed"));
   await capture(m, [TEMP]);
   assert.strictEqual(json_inserts().length, 2, "the reading is read again (a duplicate, not a loss)");
+});
+
+const reset_pg = () => { pg.writes.length = 0; pg.fail_agg = false; pg.prior = false; pg.agg_rows = []; pg.zero_rows = null; R.store.clear(); };
+
+test("round 7 P2-3: another system's aggregate row at the same capture instant does not send this one to an UPDATE", async () => {
+  reset_pg();
+  pg.prior = true;
+  pg.agg_rows = [{ system_id: "SME00001" }];
+  pg.zero_rows = /UPDATE mag\.philips_mri_monitoring_data_agg/; // an UPDATE of this system's row would touch nothing
+  const { f, m } = setup();
+  fs.writeFileSync(f(TEMP), `2026-12-09${T}21:00:00${T}21.5\n`);
+  await capture(m, [TEMP]);
+  assert.ok(pg.writes.some((w) => /^INSERT INTO mag\.philips_mri_monitoring_data_agg/.test(w.q)), "this system's aggregate is inserted");
+  assert.ok(R.store.has(`SME00000.${TEMP.file_name}.pos`));
+});
+
+test("round 7 P2-3: an aggregate UPDATE that changes no row fails the aggregation: no checkpoint, the JSON row not processed", async () => {
+  reset_pg();
+  pg.prior = true;
+  pg.agg_rows = [{ system_id: "SME00000" }]; // this system's row is found, then gone before the UPDATE
+  pg.zero_rows = /UPDATE mag\.philips_mri_monitoring_data_agg/;
+  const { f, m, run_log } = setup();
+  fs.writeFileSync(f(TEMP), `2026-12-09${T}21:00:00${T}21.5\n`);
+  await capture(m, [TEMP]);
+  assert.deepStrictEqual([...R.store.keys()], [], "no checkpoint");
+  assert.ok(!pg.writes.some((w) => /process_success = true/.test(w.q)));
+  assert.ok(run_log.log_events.some((e) => e.type === "ERROR" && /update_secondary_table/.test(JSON.stringify(e))));
+});
+
+test("round 7 P2-4: the JSON row is marked processed before the checkpoint; if that fails, no checkpoint and the next capture re-reads", async () => {
+  reset_pg();
+  pg.zero_rows = /process_success = true/;
+  const { f, m } = setup();
+  fs.writeFileSync(f(TEMP), `2026-12-09${T}21:00:00${T}21.5\n`);
+  await capture(m, [TEMP]);
+  assert.deepStrictEqual([...R.store.keys()], [], "no checkpoint");
+  const upd = pg.writes.find((w) => /process_success = true/.test(w.q));
+  assert.ok(/WHERE capture_time = \$1 AND system_id = \$2/.test(upd.q) && upd.values[1] === "SME00000", "scoped to this system's capture");
+  pg.zero_rows = null;
+  await capture(m, [TEMP]);
+  assert.strictEqual(json_inserts().length, 2, "read again");
+  assert.ok(R.store.has(`SME00000.${TEMP.file_name}.pos`));
+});
+
+test("round 7 P2-1: a file whose failed mark cannot be reset is skipped; the other files are still stored and checkpointed", async () => {
+  reset_pg();
+  const { f, m } = setup();
+  fs.writeFileSync(f(TEMP), `2026-12-09${T}21:00:00${T}21.5\n`);
+  fs.writeFileSync(f(HUM), `2026-12-09${T}21:00:00${T}40\n`);
+  R.store.set(`SME00000.${TEMP.file_name}`, `2026-12-09${T}21:00:00${T}21.5`);
+  R.store.set(`SME00000.${TEMP.file_name}.pos`, '{"pos":999999,"start":999970,"h":"x"}'); // written with another line: bad
+  R.hooks.fail_eval = 1; // the reset of TEMP's mark
+  await capture(m, [TEMP, HUM]);
+  const rows = json_inserts().flatMap((j) => Object.keys(j));
+  assert.deepStrictEqual(rows, ["monitor_System_HumTechRoom"]);
+  assert.ok(R.store.has(`SME00000.${HUM.file_name}.pos`));
+  assert.strictEqual(R.store.get(`SME00000.${TEMP.file_name}.pos`), '{"pos":999999,"start":999970,"h":"x"}');
 });

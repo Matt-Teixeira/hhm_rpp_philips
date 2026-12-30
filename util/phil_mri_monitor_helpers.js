@@ -3,6 +3,14 @@
 // aggregation fails and neither the cache nor the JSON row's state moves; notes carry no values.
 const db = require("../utils/db/pg-pool");
 const safe_error = require("./safe_error");
+
+// An UPDATE must change a row (Codex MRI round 7 P2-3: db.none accepted zero rows, and the checkpoint moved with the
+// aggregate never written). A dry run reports command DRY_RUN (util/dry_run.js) and is taken as done.
+async function update_one(sql, values) {
+  const r = await db.result(sql, values);
+  if (!r || (r.command !== "DRY_RUN" && !(r.rowCount > 0))) throw new Error("no row updated");
+  return r;
+}
 const [addLogEvent] = require("../utils/logger/log");
 const {
   type: { I, W, E },
@@ -50,7 +58,7 @@ async function updateTable(run_log, col_name, arr) {
   try {
     if (arr[0] === -Infinity) return;
     const queryStr = `UPDATE mag.philips_mri_monitoring_data SET ${col_name} = $1 WHERE system_id = $2 AND date = $3`;
-    await db.none(queryStr, arr);
+    await update_one(queryStr, arr);
   } catch (error) {
     const safe = safe_error(error, "updateTable");
     await addLogEvent(E, run_log, "updateTable", cat, { col_name }, safe);
@@ -62,7 +70,7 @@ async function updateTable_agg(run_log, col_name, arr) {
   try {
     if (arr[0] === -Infinity) return;
     const queryStr = `UPDATE mag.philips_mri_monitoring_data_agg SET ${col_name} = $1 WHERE system_id = $2 AND date = $3`;
-    await db.none(queryStr, arr);
+    await update_one(queryStr, arr);
   } catch (error) {
     const safe = safe_error(error, "updateTable");
     await addLogEvent(E, run_log, "updateTable", cat, { col_name }, safe);
@@ -103,8 +111,9 @@ async function update_jsonb_state(run_log, sme, values) {
   };
   try {
     await addLogEvent(I, run_log, "update_jsonb_state", det, note, null);
-    const queryStr = `UPDATE mag.philips_mri_json SET process_success = true WHERE capture_time = $1`;
-    await db.none(queryStr, values);
+    // this system's capture only (round 7 P2-3: by time alone it could mark another system's capture processed)
+    const queryStr = `UPDATE mag.philips_mri_json SET process_success = true WHERE capture_time = $1 AND system_id = $2`;
+    await update_one(queryStr, [values[0], sme]);
   } catch (error) {
     const safe = safe_error(error, "update_jsonb_state");
     await addLogEvent(E, run_log, "update_jsonb_state", cat, note, safe);
@@ -126,8 +135,9 @@ async function get_captured_datetime_entry(run_log, sme, values) {
       note,
       null
     );
-    const queryStr = `SELECT * FROM mag.philips_mri_monitoring_data_agg WHERE capture_datetime = $1`;
-    const entry = await db.any(queryStr, values);
+    // this system's row for the capture (round 7 P2-3: another system's row at the same instant chose the UPDATE)
+    const queryStr = `SELECT * FROM mag.philips_mri_monitoring_data_agg WHERE capture_datetime = $1 AND system_id = $2`;
+    const entry = await db.any(queryStr, [values[0], sme]);
     return entry;
   } catch (error) {
     const safe = safe_error(error, "get_captured_datetime_entry");
@@ -168,7 +178,7 @@ async function update_secondary_table(run_log, sme, col_name, values) {
   try {
     await addLogEvent(I, run_log, "update_secondary_table", det, note, null);
     const queryStr = `UPDATE mag.philips_mri_monitoring_data_agg SET ${col_name} = $1 WHERE system_id = $2 AND capture_datetime = $3`;
-    await db.none(queryStr, values);
+    await update_one(queryStr, values);
     return;
   } catch (error) {
     const safe = safe_error(error, "update_secondary_table");

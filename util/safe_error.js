@@ -37,27 +37,36 @@ const SELF = __filename;
 // -> the call-site frames (the caller of safe_error first); [] when capture or formatting fails, or the stack hook
 // cannot be set aside.
 // V8 formats a captured stack lazily, on the first read of .stack, through Error.prepareStackTrace if one is set
-// (Codex MRI round 5 P3-2: a throwing hook escaped the sanitizer, a custom one supplied its own text). So the hook is
-// set aside, the stack is captured AND read once inside the guard with the default formatter, and everything is
-// restored in finally. Round 6 P3-1: the hook's property is inspected by descriptor (no getter runs); an accessor, or
-// a hook that is neither writable nor configurable, gives no frames; restoring is guarded too.
+// (Codex MRI round 5 P3-2). So the hook is set aside, the stack is captured AND read once inside the guard with the
+// default formatter, and everything is restored in finally. Round 6 P3-1: the property is inspected by descriptor (no
+// getter runs); an accessor, or a hook that can be neither redefined nor assigned, gives no frames. Round 7 P3-2: an
+// absent own hook is SHADOWED by an own undefined during the capture (an inherited formatter is not used), and an
+// absent own property (hook or limit) is absent again afterwards.
+const PST = "prepareStackTrace";
+const STL = "stackTraceLimit";
 function call_site() {
   const holder = {};
-  let limit, desc, swapped = false, stack = "";
+  let hook, limit, hook_set = false, limit_set = false, stack = "";
   try {
-    desc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
-    if (desc && !("value" in desc)) return []; // an accessor: reading or setting it runs code
-    if (desc && desc.value !== undefined) {
-      if (desc.configurable) Object.defineProperty(Error, "prepareStackTrace", { value: undefined, writable: true, configurable: true, enumerable: desc.enumerable });
-      else if (desc.writable) Error.prepareStackTrace = undefined;
-      else return [];
-      swapped = true;
-      const now = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
-      if (!now || !("value" in now) || now.value !== undefined) return [];
+    hook = Object.getOwnPropertyDescriptor(Error, PST);
+    if (hook && !("value" in hook)) return []; // an accessor: reading or setting it runs code
+    if (!hook || hook.configurable) {
+      Object.defineProperty(Error, PST, { value: undefined, writable: true, configurable: true, enumerable: hook ? hook.enumerable : false });
+      hook_set = true;
+    } else if (hook.value !== undefined) {
+      if (!hook.writable) return [];
+      Error.prepareStackTrace = undefined;
+      hook_set = true;
     }
-    limit = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit");
+    const now = Object.getOwnPropertyDescriptor(Error, PST);
+    if (!now || !("value" in now) || now.value !== undefined) return [];
+    limit = Object.getOwnPropertyDescriptor(Error, STL);
     if (limit && !("value" in limit)) return [];
-    Error.stackTraceLimit = 12;
+    if (limit && !limit.configurable) {
+      if (!limit.writable) return [];
+      Error.stackTraceLimit = 12;
+    } else Object.defineProperty(Error, STL, { value: 12, writable: true, configurable: true, enumerable: limit ? limit.enumerable : true });
+    limit_set = true;
     Error.captureStackTrace(holder, safe_error); // omits safe_error and everything above it
     const s = holder.stack; // formatted here, by the default formatter
     stack = typeof s === "string" ? s : "";
@@ -65,12 +74,17 @@ function call_site() {
     return [];
   } finally {
     try {
-      if (limit && "value" in limit) Error.stackTraceLimit = limit.value;
+      if (limit_set) {
+        if (!limit) delete Error[STL];
+        else if (limit.configurable) Object.defineProperty(Error, STL, limit);
+        else Error.stackTraceLimit = limit.value;
+      }
     } catch (_) { /* nothing to restore into */ }
     try {
-      if (swapped) {
-        if (desc.configurable) Object.defineProperty(Error, "prepareStackTrace", desc);
-        else Error.prepareStackTrace = desc.value;
+      if (hook_set) {
+        if (!hook) delete Error[PST];
+        else if (hook.configurable) Object.defineProperty(Error, PST, hook);
+        else Error.prepareStackTrace = hook.value;
       }
     } catch (_) { /* nothing to restore into */ }
   }

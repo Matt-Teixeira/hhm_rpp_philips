@@ -1,6 +1,6 @@
 "use strict";
 // Monitor reads by byte position (data_acquisition/monitor_read.js; Codex MRI round 4 P1.1, P2.7; round 5 P2-1, P2-2,
-// P2-4; round 6 P2-2 to P2-5). Real files in a temp folder; the REAL Redis helper over an in-memory client (fake_redis:
+// P2-4; round 6 P2-2 to P2-5; round 7 P2-1, P2-2, P3-1, P3-3). Real files in a temp folder; the REAL Redis helper over an in-memory client (fake_redis:
 // MGET and the checkpoint EVAL), the logger stubbed.
 const test = require("node:test");
 const assert = require("assert");
@@ -36,7 +36,7 @@ const body = (r) => r.text.split("\n").map((s) => s.replace(/\r$/, "")).filter(B
 
 // the cache a read leaves (what type_1 stores after the rows are in)
 const cache_of = (r) => ({ anchor: r.line.match(/\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/)[0], line: r.line, mark: { pos: r.pos, start: r.start }, mark_state: "valid" });
-const legacy_of = (line) => ({ anchor: line.match(/\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/)[0], line, mark: null, mark_state: "none" });
+const legacy_of = (line) => ({ anchor: (line.match(/\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/) || [null])[0], line, mark: null, mark_state: "none", expect: { line, mark: null } });
 
 test("whole read: complete lines only, NULs removed; the line to cache and its bytes [start, pos)", async () => {
   const p = file("whole.dat", lines([L("21:20:00", 1), `2026-12-09${T}21:2\u00001:00${T}0${T}2`, "", "no time"]) + L("21:22:00", 3));
@@ -134,17 +134,12 @@ test("a mark whose bytes are the cached text but not a whole line (inside a long
   assert.deepStrictEqual([r.mode, r.mark_failed], ["lost", true]);
 });
 
-test("no mark: the boundary is a complete line (an open line holding the cached text or time is not one)", async () => {
+test("no mark: from the first complete line at or after the cached time (an open line waits)", async () => {
   const p = file("open_legacy.dat", lines([L("21:20:00", 0), L("21:21:00", 1)]) + L("21:21:00", 2).slice(0, -1));
   const r = await read_monitor(p, legacy_of(L("21:21:00", 1)));
-  assert.deepStrictEqual([r.mode, r.text], ["line", ""]);
-  assert.strictEqual(r.verified.line, L("21:21:00", 1));
+  assert.deepStrictEqual([r.mode, body(r)], ["since", [L("21:21:00", 1)]], "the cached reading once more; the open line waits");
   fs.appendFileSync(p, "2\n");
-  assert.deepStrictEqual(body(await read_monitor(p, { ...legacy_of(L("21:21:00", 1)), mark: { pos: r.verified.pos, start: r.verified.start }, mark_state: "valid" })), [L("21:21:00", 2)]);
-  // the cached text absent: the last COMPLETE line holding the time
-  const q = file("open_legacy2.dat", lines([L("21:20:00", 0), L("21:21:00", 5)]) + L("21:21:00", 2).slice(0, -1));
-  const a = await read_monitor(q, legacy_of(L("21:21:00", 1)));
-  assert.deepStrictEqual([a.mode, a.verified.line, a.text], ["anchor", L("21:21:00", 5), ""]);
+  assert.deepStrictEqual(body(await read_monitor(p, cache_of(r))), [L("21:21:00", 2)]);
 });
 
 test("a truncated file that ends in the cached text without its newline: the mark is refused", async () => {
@@ -155,20 +150,31 @@ test("a truncated file that ends in the cached text without its newline: the mar
   assert.deepStrictEqual([r.mode, r.mark_failed, body(r)], ["lost", true, [L("21:20:30", 7)]]);
 });
 
-test("round 6 P2-4: no mark (the old reader's cache): after the FIRST equal line, else the last line holding the time", async () => {
-  // the cached line equal (spaces trimmed) twice: after the first; a re-read at worst
-  const p = file("legacy.dat", lines([L("21:21:00", 1), L("21:20:00", 0), L("21:21:00", 1) + "  ", L("21:22:00", 3)]));
-  const r = await read_monitor(p, legacy_of(L("21:21:00", 1)));
-  assert.deepStrictEqual([r.mode, r.mark_failed, body(r)], ["line", false, [L("21:20:00", 0), L("21:21:00", 1) + "  ", L("21:22:00", 3)]]);
-  assert.strictEqual(fs.readFileSync(p).subarray(r.verified.start, r.verified.pos).toString(), L("21:21:00", 1) + "\n");
-  // A then B at the same time (Codex round 6): the last time match is B; the cached A is found, so B is read
-  const q = file("legacy2.dat", lines([L("21:21:00", 1), L("21:21:00", 2)]));
-  const b = await read_monitor(q, legacy_of(L("21:21:00", 1)));
-  assert.deepStrictEqual([b.mode, body(b), b.verified.line], ["line", [L("21:21:00", 2)], L("21:21:00", 1)]);
-  // the cached line not in the file: the old reader's boundary, verified as THAT line (stored, so the time is used once)
-  const t = file("legacy3.dat", lines([L("21:21:00", 2), L("21:21:00", 3), L("21:22:00", 4)]));
-  const c = await read_monitor(t, legacy_of(L("21:21:00", 1)));
-  assert.deepStrictEqual([c.mode, body(c), c.verified.line], ["anchor", [L("21:22:00", 4)], L("21:21:00", 3)]);
+test("round 7 P2-2: no mark (the old reader's cache): every reading at or after the cached time, never a line or time match", async () => {
+  const run = async (name, arr, cached = L("21:21:00", 1)) => read_monitor(file(name, lines(arr)), legacy_of(cached));
+  // rotated: X at T, another copy of A at T, Y: the first equal line was the new A, and X was skipped
+  let r = await run("lg1.dat", [L("21:20:00", 0), L("21:21:00", 7), L("21:21:00", 1), L("21:21:01", 3)]);
+  assert.deepStrictEqual([r.mode, body(r)], ["since", [L("21:21:00", 7), L("21:21:00", 1), L("21:21:01", 3)]]);
+  // only X at T: read, not taken as consumed
+  r = await run("lg2.dat", [L("21:21:00", 7)]);
+  assert.deepStrictEqual(body(r), [L("21:21:00", 7)]);
+  // the old reader cached a provisional 1, completed to 15 at the same time: 15 is read
+  r = await run("lg3.dat", [L("21:20:00", 0), L("21:21:00", 15)]);
+  assert.deepStrictEqual(body(r), [L("21:21:00", 15)]);
+  // everything after the first line at or after the time, even an older one after it
+  r = await run("lg4.dat", [L("21:20:00", 0), L("21:22:00", 4), L("21:19:00", 9)]);
+  assert.deepStrictEqual(body(r), [L("21:22:00", 4), L("21:19:00", 9)]);
+  // nothing at or after the time: nothing to read
+  r = await run("lg5.dat", [L("21:19:00", 0), L("21:20:00", 1)]);
+  assert.deepStrictEqual([r.mode, r.text], ["since", ""]);
+  // the cached line has no device time: the whole file
+  r = await run("lg6.dat", [L("21:19:00", 0), L("21:22:00", 1)], "no time here");
+  assert.deepStrictEqual([r.mode, body(r).length], ["lost", 2]);
+  // the dd-MON-yyyy form: compared within its own kind; another kind counts as after (read)
+  r = await run("lg7.dat", ["21-OCT-2024 13:05:00\t0\t1", "21-OCT-2024 13:05:01\t0\t2"], "21-OCT-2024 13:05:01\t0\t2");
+  assert.deepStrictEqual(body(r), ["21-OCT-2024 13:05:01\t0\t2"]);
+  r = await run("lg8.dat", ["21-OCT-2024 13:05:00\t0\t1", L("21:22:00", 1)], "21-OCT-2024 14:00:00\t0\t2");
+  assert.deepStrictEqual(body(r), [L("21:22:00", 1)]);
 });
 
 // Randomised: appends (repeats of the cached line, equal times, NULs, CRs, lines split across writes: CR and LF apart,
@@ -234,89 +240,80 @@ test("round 4 P1.1: a file that vanishes before the read: undefined; nothing of 
 const mon = () => new Monitor("job", { id: "SME00000" }, "run");
 // the cache as the job reads it (real helper, in-memory Redis)
 const cache = (f) => mon().get_redis_line({ file_name: f }, true);
+// what type_1 does after the rows are stored
+const checkpoint = (f, r) => mon().update_redis_monitor_line(f, r.line, r.pos, r.start, r.expect);
 
-test("round 5 P2-2 / round 6 P2-4: an idle cutover stores the boundary (conditionally), so the next same-time reading is read", async () => {
+test("round 7 P2-2: the cutover reads from the cached time, writes nothing until the rows are stored, then marks", async () => {
   R = fake_redis();
-  const p = file("idle.dat", lines([L("21:20:00", 0), L("21:21:00", 1)]));
-  R.store.set(KEY("idle.dat"), L("21:21:00", 1)); // the old reader's value: a line, no mark
-  assert.strictEqual(await mon().get_monitor_delta(p, await cache("idle.dat"), "idle.dat"), null, "nothing new");
-  assert.strictEqual(stored_mark("idle.dat").h, line_hash(L("21:21:00", 1)));
+  const p = file("cut.dat", lines([L("21:20:00", 0), L("21:21:00", 1)]));
+  R.store.set(KEY("cut.dat"), L("21:21:00", 1)); // the old reader's value: a line, no mark
+  const r = await mon().get_monitor_delta(p, await cache("cut.dat"), "cut.dat");
+  assert.deepStrictEqual([r.mode, body(r)], ["since", [L("21:21:00", 1)]]);
+  assert.ok(!R.store.has(`${KEY("cut.dat")}.pos`), "nothing written by the read");
+  assert.strictEqual(await checkpoint("cut.dat", r), "ok");
   fs.appendFileSync(p, lines([L("21:21:00", 2), L("21:21:01", 3)]));
-  const r = await mon().get_monitor_delta(p, await cache("idle.dat"), "idle.dat");
-  assert.deepStrictEqual([r.mode, body(r)], ["mark", [L("21:21:00", 2), L("21:21:01", 3)]]);
-  // the boundary is not the cached line (the line is gone; the time is matched): that line and its mark are stored
-  const q = file("idle2.dat", lines([L("21:21:00", 2), L("21:21:00", 3)]));
-  R.store.set(KEY("idle2.dat"), L("21:21:00", 1));
-  assert.strictEqual(await mon().get_monitor_delta(q, await cache("idle2.dat"), "idle2.dat"), null);
-  assert.deepStrictEqual([R.store.get(KEY("idle2.dat")), stored_mark("idle2.dat").h], [L("21:21:00", 3), line_hash(L("21:21:00", 3))]);
-  fs.appendFileSync(q, lines([L("21:21:00", 4), L("21:21:01", 5)]));
-  assert.deepStrictEqual(body(await mon().get_monitor_delta(q, await cache("idle2.dat"), "idle2.dat")), [L("21:21:00", 4), L("21:21:01", 5)]);
-});
-
-test("round 6 P2-4: a failed idle checkpoint is not taken as one; the next read still finds the cached line, nothing skipped", async () => {
+  const n = await mon().get_monitor_delta(p, await cache("cut.dat"), "cut.dat");
+  assert.deepStrictEqual([n.mode, body(n)], ["mark", [L("21:21:00", 2), L("21:21:01", 3)]]);
+  // a checkpoint that fails: the next read is the same cutover read again (duplicates), nothing skipped
   R = fake_redis();
-  const p = file("idlefail.dat", lines([L("21:21:00", 1)]));
-  R.store.set(KEY("idlefail.dat"), L("21:21:00", 1));
+  R.store.set(KEY("cut.dat"), L("21:21:00", 1));
   R.hooks.fail_eval = 1;
-  logs.length = 0;
-  assert.strictEqual(await mon().get_monitor_delta(p, await cache("idlefail.dat"), "idlefail.dat"), null);
-  assert.ok(!R.store.has(`${KEY("idlefail.dat")}.pos`));
-  assert.ok(logs.some((l) => l.type === W && /Idle checkpoint not written/.test(l.note.message) && l.note.result === "failed"));
-  fs.appendFileSync(p, lines([L("21:21:00", 7), L("21:21:01", 8)]));
-  const r = await mon().get_monitor_delta(p, await cache("idlefail.dat"), "idlefail.dat");
-  assert.deepStrictEqual([r.mode, body(r)], ["line", [L("21:21:00", 7), L("21:21:01", 8)]]);
+  const f1 = await mon().get_monitor_delta(p, await cache("cut.dat"), "cut.dat");
+  assert.strictEqual(await checkpoint("cut.dat", f1), "failed");
+  assert.deepStrictEqual(body(await mon().get_monitor_delta(p, await cache("cut.dat"), "cut.dat")), [L("21:21:00", 1), L("21:21:00", 2), L("21:21:01", 3)]);
 });
 
-test("round 6 P2-3: a late idle writer does not replace a newer checkpoint", async () => {
+test("round 7 P2-1: a failed mark is reset BEFORE anything is parsed, so a zero-row or failed capture cannot revive it", async () => {
   R = fake_redis();
-  const p = file("late.dat", lines([L("21:21:00", 1)]));
-  R.store.set(KEY("late.dat"), L("21:21:00", 1));
-  const seen = await cache("late.dat"); // the idle capture reads A, then pauses before its write
-  fs.appendFileSync(p, lines([L("21:21:00", 2)]));
-  const B = await read_monitor(p, seen); // another capture stores B and its mark first
-  R.hooks.before_eval = async () => {
-    R.store.set(KEY("late.dat"), B.line);
-    R.store.set(`${KEY("late.dat")}.pos`, JSON.stringify({ pos: B.pos, start: B.start, h: line_hash(B.line) }));
-  };
-  // the paused capture resumes with the file as it saw it (A at the end): its boundary write must not land
-  const p_idle = file("late_seen.dat", lines([L("21:21:00", 1)]));
-  assert.strictEqual(await mon().get_monitor_delta(p_idle, seen, "late.dat"), null);
-  assert.deepStrictEqual(stored_mark("late.dat"), { pos: B.pos, start: B.start, h: line_hash(B.line) });
-  fs.appendFileSync(p, lines([L("21:21:00", 3), L("21:21:01", 4)]));
-  const r = await mon().get_monitor_delta(p, await cache("late.dat"), "late.dat");
-  assert.deepStrictEqual([r.mode, body(r)], ["mark", [L("21:21:00", 3), L("21:21:01", 4)]]);
-});
-
-test("round 6 P2-2: a failed mark on a file with nothing to read stores the reset mark: it cannot become usable again", async () => {
-  R = fake_redis();
-  // three equal-width rows; the third (A) cached with its mark
-  const p = file("tr.dat", lines([L("21:21:00", 1), L("21:21:00", 2), L("21:21:00", 3)]));
+  // B, B, A with A marked in slot three
+  const p = file("rv.dat", lines([L("21:21:00", 2), L("21:21:00", 2), L("21:21:00", 1)]));
   const first = await read_monitor(p, null);
-  R.store.set(KEY("tr.dat"), first.line);
-  R.store.set(`${KEY("tr.dat")}.pos`, JSON.stringify({ pos: first.pos, start: first.start, h: line_hash(first.line) }));
-  file("tr.dat", ""); // truncated: the mark is past the end
-  assert.strictEqual(await mon().get_monitor_delta(p, await cache("tr.dat"), "tr.dat"), null);
-  assert.deepStrictEqual(stored_mark("tr.dat"), { pos: 0, start: 0, h: line_hash(first.line) });
-  // rows of the same width again: the old position would hold the second A and skip X
-  fs.appendFileSync(p, lines([L("21:21:00", 7), L("21:21:00", 3), L("21:21:01", 5)]));
-  const r = await mon().get_monitor_delta(p, await cache("tr.dat"), "tr.dat");
-  assert.deepStrictEqual([r.mode, body(r)], ["mark", [L("21:21:00", 7), L("21:21:00", 3), L("21:21:01", 5)]]);
+  R.store.set(KEY("rv.dat"), first.line);
+  R.store.set(`${KEY("rv.dat")}.pos`, JSON.stringify({ pos: first.pos, start: first.start, h: line_hash(first.line) }));
+  // truncated to one unparseable header row as wide as a reading
+  file("rv.dat", lines(["x".repeat(L("21:21:00", 1).length)]));
+  const r = await mon().get_monitor_delta(p, await cache("rv.dat"), "rv.dat");
+  assert.deepStrictEqual([r.mode, r.mark_failed], ["lost", true]);
+  assert.deepStrictEqual(stored_mark("rv.dat"), { pos: 0, start: 0, h: line_hash(first.line) }, "reset before parsing");
+  assert.deepStrictEqual(r.expect, { line: first.line, mark: JSON.stringify({ pos: 0, start: 0, h: line_hash(first.line) }) }, "the checkpoint expects the reset pair");
+  // the job parses no row and writes no checkpoint. X, A, Y appended: the old slot-three position would hold the new A
+  fs.appendFileSync(p, lines([L("21:21:00", 7), L("21:21:00", 1), L("21:21:01", 3)]));
+  const n = await mon().get_monitor_delta(p, await cache("rv.dat"), "rv.dat");
+  assert.deepStrictEqual([n.mode, body(n).slice(1)], ["mark", [L("21:21:00", 7), L("21:21:00", 1), L("21:21:01", 3)]]);
 });
 
-test("Monitor: nothing new is null; a lost line reads the whole file with a W note; a failed mark reads it whole, noted", async () => {
+test("round 7 P2-1: a reset that is not written (failed, or the cache changed) skips the file this run, logged; nothing read", async () => {
+  for (const how of ["failed", "changed"]) {
+    R = fake_redis();
+    const p = file("rs.dat", lines([L("21:21:00", 1), L("21:21:00", 2)]));
+    R.store.set(KEY("rs.dat"), L("21:21:00", 1));
+    R.store.set(`${KEY("rs.dat")}.pos`, JSON.stringify({ pos: 10 ** 6, start: 10 ** 6 - 30, h: line_hash(L("21:21:00", 1)) }));
+    const before = R.store.get(`${KEY("rs.dat")}.pos`);
+    const c = await cache("rs.dat");
+    if (how === "failed") R.hooks.fail_eval = 1;
+    else R.hooks.before_eval = async () => R.store.set(KEY("rs.dat"), L("21:21:00", 9));
+    logs.length = 0;
+    assert.strictEqual(await mon().get_monitor_delta(p, c, "rs.dat"), false, how);
+    assert.strictEqual(R.store.get(`${KEY("rs.dat")}.pos`), before);
+    assert.ok(logs.some((l) => l.type === W && /could not be reset/.test(l.note.message) && l.note.result === how));
+  }
+});
+
+test("Monitor: nothing new is null; no time in an unmarked line reads the whole file, noted; a failed mark is reset, noted", async () => {
   R = fake_redis();
   const m = mon();
   const p = file("mon.dat", lines([L("21:20:00", 1), L("21:21:00", 2)]));
   const first = await m.get_all_monitor_data(p);
   assert.strictEqual(await m.get_monitor_delta(p, cache_of(first), "mon.dat"), null);
   logs.length = 0;
-  const lost = await m.get_monitor_delta(p, legacy_of(L("20:00:00", 0)), "mon.dat");
+  const lost = await m.get_monitor_delta(p, legacy_of("no time"), "mon.dat");
   assert.deepStrictEqual(body(lost), [L("21:20:00", 1), L("21:21:00", 2)]);
-  assert.ok(logs.some((l) => l.type === W && /not found in the file/.test(l.note.message)));
+  assert.ok(logs.some((l) => l.type === W && /No usable time/.test(l.note.message)));
   logs.length = 0;
+  R.store.set(KEY("mon.dat"), L("21:20:00", 1));
   const moved = await m.get_monitor_delta(p, { ...legacy_of(L("21:20:00", 1)), mark: { pos: 3, start: 0 }, mark_state: "valid" }, "mon.dat");
   assert.deepStrictEqual(body(moved), [L("21:20:00", 1), L("21:21:00", 2)]);
-  assert.ok(logs.some((l) => l.type === W && /position does not hold the cached line .*reading the whole file/.test(l.note.message)));
+  assert.ok(logs.some((l) => l.type === W && /position does not hold the cached line .*resetting it and reading the whole file/.test(l.note.message)));
   assert.ok(!JSON.stringify(logs).includes(`${T}0${T}`), "a note carries a device line");
   // a whole read (nothing cached) of a file whose only line is still open: null, not an empty read (round 6 P2-1)
   assert.strictEqual(await m.get_monitor_delta(file("open.dat", L("21:21:00", 1)), await cache("open.dat"), "open.dat"), null);
@@ -333,16 +330,18 @@ test("get_redis_line: one MGET; mark_state valid / none / bad; the reset mark is
   put(L("21:21:00", 1), { pos: 0, start: 0, h: h1 });
   assert.deepStrictEqual([(await cache("m.dat")).mark_state, (await cache("m.dat")).mark], ["valid", { pos: 0, start: 0 }]);
   put(L("21:21:00", 1));
-  assert.deepStrictEqual([(await cache("m.dat")).mark_state, (await cache("m.dat")).mark], ["none", null]);
+  assert.deepStrictEqual([(await cache("m.dat")).mark_state, (await cache("m.dat")).mark, (await cache("m.dat")).expect], ["none", null, { line: L("21:21:00", 1), mark: null }]);
   for (const bad of [{ pos: 40, start: 10, h: line_hash(L("21:21:00", 9)) }, { pos: 40, h: h1 }, { pos: 40, start: 50, h: h1 }, { pos: 40, start: 40, h: h1 },
-    { pos: 40, start: 1.5, h: h1 }, { pos: 40, start: -1, h: h1 }, { pos: 0, start: 3, h: h1 }, "{", "null"]) {
+    { pos: 40, start: 1.5, h: h1 }, { pos: 40, start: -1, h: h1 }, { pos: 0, start: 3, h: h1 }, "{", "null", ""]) {
     put(L("21:21:00", 1), bad);
     assert.deepStrictEqual([(await cache("m.dat")).mark_state, (await cache("m.dat")).mark], ["bad", null], JSON.stringify(bad));
   }
   put(null);
-  assert.deepStrictEqual(await cache("m.dat"), { anchor: null, line: null, mark: null, mark_state: null, expect: { line: "", mark: "" } });
-  put("no time here", { pos: 13, start: 0, h: line_hash("no time here") });
+  assert.deepStrictEqual(await cache("m.dat"), { anchor: null, line: null, mark: null, mark_state: null, expect: { line: null, mark: null } });
+  // a valid (reset) mark on a line with no device time: the anchor-only form is null, not a throw (round 7 P3-3)
+  put("no time here", { pos: 0, start: 0, h: line_hash("no time here") });
   assert.deepStrictEqual([(await cache("m.dat")).anchor, (await cache("m.dat")).mark_state], [null, "valid"]);
+  assert.strictEqual(await mon().get_redis_line({ file_name: "m.dat" }), null);
   R.mGet = async () => { throw new Error("down"); };
   assert.strictEqual(await cache("m.dat"), undefined);
   assert.strictEqual(await mon().get_redis_line({ file_name: "m.dat" }), undefined);
@@ -353,9 +352,9 @@ test("update_redis_monitor_line: { pos, start, h } with the line, conditional on
   R = fake_redis();
   R.store.set(KEY("u.dat"), "old");
   const m = mon();
-  assert.strictEqual(await m.update_redis_monitor_line("u.dat", L("21:21:00", 1), 40, 10, { line: "old", mark: "" }), "ok");
+  assert.strictEqual(await m.update_redis_monitor_line("u.dat", L("21:21:00", 1), 40, 10, { line: "old", mark: null }), "ok");
   assert.deepStrictEqual([R.store.get(KEY("u.dat")), stored_mark("u.dat")], [L("21:21:00", 1), { pos: 40, start: 10, h: line_hash(L("21:21:00", 1)) }]);
-  assert.strictEqual(await m.update_redis_monitor_line("u.dat", L("21:21:00", 2), 80, 41, { line: "old", mark: "" }), "changed");
+  assert.strictEqual(await m.update_redis_monitor_line("u.dat", L("21:21:00", 2), 80, 41, { line: "old", mark: null }), "changed");
   assert.strictEqual(await m.update_redis_monitor_line("u.dat", L("21:21:00", 2), null, null, { line: L("21:21:00", 1), mark: R.store.get(`${KEY("u.dat")}.pos`) }), "failed");
   assert.strictEqual(R.store.get(KEY("u.dat")), L("21:21:00", 1));
 });

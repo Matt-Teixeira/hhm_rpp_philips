@@ -105,3 +105,21 @@ test("a protected Error.prepareStackTrace: no throw, no hook text, header only w
     else assert.match(r.stack, /^Error in op\n {4}at /);
   }
 });
+
+// Codex MRI round 7 P3-2: an INHERITED formatter (no own hook) is shadowed during the capture; an absent own limit or
+// hook is absent again afterwards. Child processes: the setups change process-wide built-ins.
+test("an inherited Error.prepareStackTrace is not used; absent own properties stay absent", () => {
+  const { execFileSync } = require("child_process");
+  const mod = JSON.stringify(require.resolve("../safe_error"));
+  const run = (setup) => JSON.parse(execFileSync(process.execPath, ["-e", `const se = require(${mod}); ${setup}
+    const e = se({}, "op");
+    process.stdout.write(JSON.stringify({ stack: e.stack, own_hook: Object.prototype.hasOwnProperty.call(Error, "prepareStackTrace"),
+      own_limit: Object.prototype.hasOwnProperty.call(Error, "stackTraceLimit") }));`]).toString());
+  const inh = run(`delete Error.prepareStackTrace; Function.prototype.prepareStackTrace = () => "Error\\n    at node:${P}:1:1";`);
+  assert.ok(!inh.stack.includes(P), inh.stack);
+  assert.match(inh.stack, /^Error in op\n {4}at /);
+  assert.strictEqual(inh.own_hook, false, "no own hook left behind");
+  const nolimit = run("delete Error.stackTraceLimit;");
+  assert.strictEqual(nolimit.own_limit, false, "the limit is absent again");
+  assert.match(nolimit.stack, /^Error in op/);
+});

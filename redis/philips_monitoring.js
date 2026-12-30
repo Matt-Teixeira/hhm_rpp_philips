@@ -33,7 +33,9 @@ function parse_mark(raw) {
 
 // -> the cached line (null: none); with_mark: { line, mark, has_mark, expect }, both keys read by ONE MGET (Codex MRI
 // round 6 P2-3: two GETs could straddle a writer). mark: the parsed mark or null; has_mark: a mark value is stored
-// (parsed or not); expect: the raw pair, for the conditional write. undefined: Redis failed.
+// (parsed or not); expect: the raw pair as read (null: the key is absent), for the conditional write. undefined:
+// Redis failed. A key of another type reads as absent through MGET; the script's GET then fails, so nothing is
+// written over it.
 async function getRedisLine(sme, file, run_log, with_mark = false) {
   const note = { sme, file };
   let redisClient = null;
@@ -49,7 +51,7 @@ async function getRedisLine(sme, file, run_log, with_mark = false) {
       await addLogEvent(W, run_log, "getRedisLine", det, note, null);
     }
     if (!with_mark) return line;
-    return { line, mark: parse_mark(raw_mark), has_mark: raw_mark !== null, expect: { line: line ?? "", mark: raw_mark ?? "" } };
+    return { line, mark: parse_mark(raw_mark), has_mark: raw_mark !== null, expect: { line, mark: raw_mark } };
   } catch (error) {
     await addLogEvent(E, run_log, "getRedisLine", cat, note, safe_error(error, "getRedisLine"));
   } finally {
@@ -57,15 +59,15 @@ async function getRedisLine(sme, file, run_log, with_mark = false) {
   }
 }
 
-// The checkpoint (Codex MRI round 6 P2-3, P2-5): the line and its mark are written by ONE MSET, and only when both keys
-// still hold what this capture read (expect; a missing key reads as ""). One script runs atomically, and MSET is one
-// command: there is no state with the new line and the old mark (a MULTI could apply its first SET and fail its
-// second), and a capture that was overtaken (a late idle writer, a rollback to the old reader) writes nothing.
-const CAS = `local l = redis.call('GET', KEYS[1])
-local m = redis.call('GET', KEYS[2])
-if (l or '') ~= ARGV[1] or (m or '') ~= ARGV[2] then return 0 end
+// The checkpoint (Codex MRI round 6 P2-3, P2-5; round 7 P3-1): the line and its mark are written by ONE MSET, and only
+// when both keys still hold what this capture read. Each expected value is encoded with its presence ("0": absent,
+// "1" + value: present), so an absent key and an empty one differ. One script runs atomically, and MSET is one command:
+// there is no state with the new line and the old mark, and a capture that was overtaken writes nothing.
+const CAS = `local function enc(v) if v then return '1' .. v end return '0' end
+if enc(redis.call('GET', KEYS[1])) ~= ARGV[1] or enc(redis.call('GET', KEYS[2])) ~= ARGV[2] then return 0 end
 redis.call('MSET', KEYS[1], ARGV[3], KEYS[2], ARGV[4])
 return 1`;
+const enc = (v) => (v === null || v === undefined ? "0" : "1" + String(v));
 
 // -> "ok" (written), "changed" (the keys no longer hold `expect`: nothing written, logged W) or "failed" (logged E)
 async function cas_monitor_line(sme, file, expect, line, mark, run_log) {
@@ -76,7 +78,7 @@ async function cas_monitor_line(sme, file, expect, line, mark, run_log) {
     redisClient = await initRedis();
     const r = await redisClient.eval(CAS, {
       keys: [`${sme}.${file}`, MARK(sme, file)],
-      arguments: [String(expect.line ?? ""), String(expect.mark ?? ""), line, JSON.stringify({ pos: mark.pos, start: mark.start, h: mark.h })],
+      arguments: [enc(expect.line), enc(expect.mark), line, mark_value(mark)],
     });
     if (Number(r) === 1) return "ok";
     note.message = "The cache changed since it was read: not written (the next capture reads from what is there)";
@@ -89,6 +91,8 @@ async function cas_monitor_line(sme, file, expect, line, mark, run_log) {
     await close(redisClient);
   }
 }
+
+const mark_value = (mark) => JSON.stringify({ pos: mark.pos, start: mark.start, h: mark.h });
 
 // The RMMU file name is the cached VALUE: notes carry the key's parts only (Codex MRI round 4 P3.1).
 async function update_redis_last_file(sme, file, rmmu_file_type, run_log) {
@@ -125,6 +129,8 @@ module.exports = {
   parse_mark,
   MARK,
   CAS,
+  enc,
+  mark_value,
   update_redis_last_file,
   get_last_cached_file,
 };
