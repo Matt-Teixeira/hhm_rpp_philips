@@ -97,23 +97,37 @@ function shape(v, depth = 0) {
 
 // The SQL text is not written (Codex MRI round 7 P1-1): a job can pass a statement already formatted with its values
 // (pgp.helpers.insert), and the trace is a file on disk. Recorded: the method, the operation and table, the row
-// estimate (tooling/parity_check.js reads that header line), the statement's length, the parameters' shape, and the
-// system ids it touches (parity_check counts prod rows for those systems).
+// estimate (tooling/parity_check.js reads that header line), the statement's length and the parameters' shape.
+// Nothing is searched for in the SQL or the values (round 8 P1-1: an id-shaped token in a payload reached the trace
+// and the parity query): the systems a run touches are recorded by note_systems, from the job's own system list.
 function recordPg(method, q, values) {
   const sql = queryText(q);
   const { key, rows } = describeWrite(sql);
   const s = (stats.pg[key] = stats.pg[key] || { statements: 0, rows: 0 });
   s.statements += 1;
   s.rows += rows || 0;
-  let systems = [];
-  try {
-    const all = sql + (values === undefined ? "" : JSON.stringify(values));
-    systems = [...new Set(all.match(/\bSME\d{5}\b/g) || [])].sort();
-  } catch (_) { /* a value that does not serialise: no systems */ }
   out(`-- [pg.${method}] ${key}${rows ? ` (~${rows} rows)` : ""}`);
   out(`-- sql: <${sql.length} chars>${values === undefined ? "" : ` values: ${shape(values)}`}`);
-  if (systems.length) out(`-- systems: ${systems.join(" ")}`);
   out("");
+}
+
+// The systems the run processes (index.js, from the job's system query), once, in dry run only. Only ids of the form
+// SME + five digits are written.
+function note_systems(ids) {
+  if (!isDryRun()) return;
+  const ok = [...new Set((ids || []).map(String).filter((id) => SYSTEM_ID.test(id)))].sort();
+  out(`-- systems: ${ok.join(" ")}`);
+}
+const SYSTEM_ID = /^SME\d{5}$/;
+
+// -> the systems a trace's note_systems lines list (tooling/parity_check.js)
+function systems_of(text) {
+  const out = new Set();
+  for (const line of String(text).split("\n")) {
+    if (!line.startsWith("-- systems:")) continue;
+    for (const id of line.slice("-- systems:".length).trim().split(/\s+/)) if (SYSTEM_ID.test(id)) out.add(id);
+  }
+  return [...out].sort();
 }
 
 function guardPg(db) {
@@ -176,7 +190,7 @@ function recordEval(script, opts) {
   const keys = (opts && Array.isArray(opts.keys) ? opts.keys : []).map(String);
   const args = opts && Array.isArray(opts.arguments) ? opts.arguments : [];
   stats.redis.EVAL = (stats.redis.EVAL || 0) + 1;
-  out(`-- [redis] EVAL <script ${String(script).length} chars> keys ${keys.join(" ")} args ${args.map((a) => `<${String(a).length} chars>`).join(" ")}`);
+  out(`-- [redis] EVAL <script ${String(script).length} chars> keys ${keys.join(" ")} args ${args.map((a) => `<${Buffer.isBuffer(a) ? a.length : String(a).length} chars>`).join(" ")}`);
   return 1;
 }
 
@@ -248,4 +262,4 @@ function install() {
   return true;
 }
 
-module.exports = { install, isDryRun, guardRedis, guardPg, recordFileMove, isReadOnlySql, shape };
+module.exports = { install, isDryRun, guardRedis, guardPg, recordFileMove, isReadOnlySql, shape, note_systems, systems_of };

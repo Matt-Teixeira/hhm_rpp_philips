@@ -116,23 +116,40 @@ test("round 6 P2-5: a rejected write changes neither key and is \"failed\"; no l
   });
 });
 
-test("getRedisLine with_mark: one MGET; { line, mark, has_mark, expect }; an unparsable mark is null but present", async () => {
+test("getRedisLine with_mark: one MGET of raw bytes; { line, mark, has_mark, expect }; an unparsable mark is null but present", async () => {
   const c = fake_redis();
   const calls = [];
-  const client = { ...c, get: async (k) => { calls.push(["get", k]); return c.get(k); }, mGet: async (ks) => { calls.push(["mGet", ...ks]); return c.mGet(ks); } };
+  const client = { ...c, get: async (k) => { calls.push(["get", k]); return c.get(k); },
+    mGet: async (...a) => { const ks = a[a.length - 1]; calls.push(["mGet", a.length === 2 && a[0] && a[0].returnBuffers === true, ...ks]); return c.mGet(...a); } };
   await with_client(client, async (H2) => {
     const r = run();
+    const MK = '{"pos":120,"start":80,"h":"abcd","p":"pp"}';
     c.store.set("SME00000.f.dat", LINE);
-    c.store.set("SME00000.f.dat.pos", '{"pos":120,"start":80,"h":"abcd"}');
+    c.store.set("SME00000.f.dat.pos", MK);
     assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true),
-      { line: LINE, mark: { pos: 120, start: 80, h: "abcd" }, has_mark: true, expect: { line: LINE, mark: '{"pos":120,"start":80,"h":"abcd"}' } });
-    assert.deepStrictEqual(calls, [["mGet", "SME00000.f.dat", "SME00000.f.dat.pos"]]);
-    for (const bad of ["{", '{"pos":"120","start":80,"h":"abcd"}', '{"pos":1.5,"start":0,"h":"x"}', '{"pos":3,"start":0}', '{"pos":120,"h":"abcd"}', "null", "7"]) {
+      { line: LINE, mark: { pos: 120, start: 80, h: "abcd", p: "pp" }, has_mark: true, expect: { line: Buffer.from(LINE), mark: Buffer.from(MK) } });
+    assert.deepStrictEqual(calls, [["mGet", true, "SME00000.f.dat", "SME00000.f.dat.pos"]]);
+    for (const bad of ["{", '{"pos":"120","start":80,"h":"abcd","p":"pp"}', '{"pos":1.5,"start":0,"h":"x","p":"pp"}', '{"pos":3,"start":0,"p":"pp"}',
+      '{"pos":120,"h":"abcd","p":"pp"}', '{"pos":120,"start":80,"h":"abcd"}', "null", "7"]) {
       c.store.set("SME00000.f.dat.pos", bad);
-      assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: null, has_mark: true, expect: { line: LINE, mark: bad } }, bad);
+      assert.deepStrictEqual(await H2.getRedisLine("SME00000", "f.dat", r, true), { line: LINE, mark: null, has_mark: true, expect: { line: Buffer.from(LINE), mark: Buffer.from(bad) } }, bad);
     }
     assert.strictEqual(await H2.getRedisLine("SME00000", "f.dat", r), LINE, "without with_mark: the line, as before");
     assert.deepStrictEqual(await H2.getRedisLine("SME00000", "g.dat", r, true), { line: null, mark: null, has_mark: false, expect: { line: null, mark: null } });
+  });
+});
+
+test("round 8 P3-1: a stored value that is not UTF-8 is compared as its bytes, so the checkpoint can replace it", async () => {
+  const c = fake_redis(new Map([["SME00000.f.dat", "old line"], ["SME00000.f.dat.pos", Buffer.from([0x7b, 0xff, 0x7d])]]));
+  await with_client(c, async (H2) => {
+    const r = run();
+    const got = await H2.getRedisLine("SME00000", "f.dat", r, true);
+    assert.deepStrictEqual([got.mark, got.has_mark, got.expect.mark], [null, true, Buffer.from([0x7b, 0xff, 0x7d])]);
+    // the decoded form (U+FFFD for 0xff) would never match the stored bytes: "changed" forever
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: got.expect.mark.toString() }, LINE, { pos: 9, start: 0, h: "ab", p: "pp" }, r), "changed");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", got.expect, LINE, { pos: 9, start: 0, h: "ab", p: "pp" }, r), "ok");
+    assert.deepStrictEqual([String(c.store.get("SME00000.f.dat")), JSON.parse(String(c.store.get("SME00000.f.dat.pos")))], [LINE, { pos: 9, start: 0, h: "ab", p: "pp" }]);
+    assert.deepStrictEqual(H2.enc(Buffer.from([0xff])), Buffer.from([0x31, 0xff]));
   });
 });
 

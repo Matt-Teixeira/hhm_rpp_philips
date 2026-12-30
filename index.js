@@ -90,6 +90,9 @@ const onBoot = async () => {
       console.log(`ONLY_SME: running ${system_array.length} system(s): ${only.join(",")}`);
     }
 
+    // DRY_RUN: the systems this run processes, for tooling/parity_check.js (util/dry_run.js note_systems)
+    require("./util/dry_run").note_systems(system_array.map((system) => system.id));
+
     // FOR DEV TESTING TO REACH DEV DATA ACQU FILES
     if (process.env.DEV_ENV === "dev") {
       for (let system of system_array) {

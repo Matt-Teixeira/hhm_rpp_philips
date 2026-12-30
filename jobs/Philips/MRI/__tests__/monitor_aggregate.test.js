@@ -170,17 +170,23 @@ test("round 7 P2-4: the JSON row is marked processed before the checkpoint; if t
   assert.ok(R.store.has(`SME00000.${TEMP.file_name}.pos`));
 });
 
-test("round 7 P2-1: a file whose failed mark cannot be reset is skipped; the other files are still stored and checkpointed", async () => {
+test("round 8 P2-2: a mark that does not hold reads the file whole, stores it and replaces the mark (no reset step); a failed checkpoint leaves only that file's keys", async () => {
   reset_pg();
   const { f, m } = setup();
   fs.writeFileSync(f(TEMP), `2026-12-09${T}21:00:00${T}21.5\n`);
   fs.writeFileSync(f(HUM), `2026-12-09${T}21:00:00${T}40\n`);
   R.store.set(`SME00000.${TEMP.file_name}`, `2026-12-09${T}21:00:00${T}21.5`);
-  R.store.set(`SME00000.${TEMP.file_name}.pos`, '{"pos":999999,"start":999970,"h":"x"}'); // written with another line: bad
-  R.hooks.fail_eval = 1; // the reset of TEMP's mark
+  R.store.set(`SME00000.${TEMP.file_name}.pos`, '{"pos":999999,"start":999970,"h":"x","p":"y"}'); // past the end: does not hold
+  R.hooks.fail_eval = 1; // TEMP's checkpoint
   await capture(m, [TEMP, HUM]);
-  const rows = json_inserts().flatMap((j) => Object.keys(j));
-  assert.deepStrictEqual(rows, ["monitor_System_HumTechRoom"]);
-  assert.ok(R.store.has(`SME00000.${HUM.file_name}.pos`));
-  assert.strictEqual(R.store.get(`SME00000.${TEMP.file_name}.pos`), '{"pos":999999,"start":999970,"h":"x"}');
+  const rows = json_inserts().flatMap((j) => Object.keys(j)).sort();
+  assert.deepStrictEqual(rows, ["monitor_System_HumTechRoom", "monitor_System_TempTechRoom"]);
+  assert.strictEqual(R.store.get(`SME00000.${TEMP.file_name}.pos`), '{"pos":999999,"start":999970,"h":"x","p":"y"}');
+  assert.ok(JSON.parse(R.store.get(`SME00000.${HUM.file_name}.pos`)).p);
+  // the next run: TEMP's mark still does not hold, so the file is read whole again and the checkpoint now lands
+  reset_pg();
+  await capture(m, [TEMP, HUM]);
+  const mark = JSON.parse(R.store.get(`SME00000.${TEMP.file_name}.pos`));
+  assert.strictEqual(mark.pos, fs.statSync(f(TEMP)).size);
+  assert.ok(/^[0-9a-f]{32}$/.test(mark.p));
 });

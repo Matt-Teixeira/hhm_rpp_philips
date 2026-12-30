@@ -25,7 +25,8 @@ const SKIP = new Set(["util.app_run_logs", "alert.offline_hhm_conn"]);
   const text = fs.readFileSync(file, "utf8");
   // Some tables (log.saved_files) are shared with the GE/Siemens apps:
   // only count rows for the systems this dry run touched.
-  const systems = [...new Set(text.match(/SME\d+/g) || [])];
+  // the systems the run processed, as index.js recorded them (never ids found in SQL or values: Codex MRI round 8 P1-1)
+  const systems = require("../util/dry_run").systems_of(text);
   for (const line of text.split("\n")) {
     const m = line.match(/^-- \[pg\.\w+\] INSERT (\S+)(?: \(~(\d+) rows\))?/);
     if (!m) continue;

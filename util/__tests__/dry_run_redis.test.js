@@ -57,14 +57,15 @@ test("DRY_RUN postgres: a skipped write records its parameters' shape only (the 
     assert.strictEqual(shape(["ab", 1, { a: MARK }]), "[<string 2>, <number>, <object 1 keys>]");
   });
   assert.ok(!trace.includes(MARK), trace);
-  assert.match(trace, /-- \[pg\.none\] INSERT mag\.philips_mri_json \(~1 rows\)\n-- sql: <\d+ chars> values: \[<string 29>, <string 8>, <object 1 keys>\]\n-- systems: SME00000\n/);
+  assert.match(trace, /-- \[pg\.none\] INSERT mag\.philips_mri_json \(~1 rows\)\n-- sql: <\d+ chars> values: \[<string 29>, <string 8>, <object 1 keys>\]\n\n/);
+  assert.ok(!trace.includes("-- systems:"), "a statement's text or values never name systems (round 8 P1-1)");
   assert.match(trace, /values: \[<Buffer 11 bytes>, <number>, null, <array 1>\]/);
   assert.deepStrictEqual(sent, ["SELECT 1"], "only the read reached the database");
 });
 
 // Codex MRI round 7 P1-1: a statement already formatted with its values (the RMMU job's pgp.helpers.insert) has no
 // parameter array; its text is not written. The header parity_check reads (operation, table, row estimate) stays.
-test("DRY_RUN postgres: a preformatted bulk insert (pgp.helpers.insert) writes no SQL text; the parity header and systems stay", async () => {
+test("DRY_RUN postgres: a preformatted bulk insert (pgp.helpers.insert) writes no SQL text; the parity header stays", async () => {
   const trace = await in_dry_run(async () => {
     const { guardPg } = require("../dry_run");
     const pgp = require("pg-promise")({ noWarnings: true });
@@ -75,7 +76,8 @@ test("DRY_RUN postgres: a preformatted bulk insert (pgp.helpers.insert) writes n
     await db.any(sql);
   });
   assert.ok(!trace.includes(MARK), trace);
-  assert.match(trace, /-- \[pg\.any\] INSERT mag\.philips_mri_rmmu_magnet \(~2 rows\)\n-- sql: <\d+ chars>\n-- systems: SME00001\n/);
+  assert.match(trace, /-- \[pg\.any\] INSERT mag\.philips_mri_rmmu_magnet \(~2 rows\)\n-- sql: <\d+ chars>\n\n/);
+  assert.ok(!trace.includes("-- systems:"));
 });
 
 // Codex MRI round 7 P3-4: a raw command's first argument is not always a key (EVAL's is the script)
@@ -90,4 +92,41 @@ test("DRY_RUN redis: a raw sendCommand records the name and argument lengths onl
   assert.ok(!trace.includes(MARK), trace);
   assert.match(trace, /-- \[redis\] EVAL <\d+ chars> <1 chars>\n/);
   assert.deepStrictEqual(sent, []);
+});
+
+// Codex MRI round 8 P1-1: the systems line came from the statement text, so a device value shaped like a system id
+// (a payload token) reached the trace and parity. Systems now come only from the job's own system list.
+test("DRY_RUN systems: only note_systems writes them (ids of the form SME + 5 digits); a token in a payload is never a system", async () => {
+  const PAYLOAD_ID = "SME00009";
+  const trace = await in_dry_run(async () => {
+    const { guardPg, note_systems } = require("../dry_run");
+    const pgp = require("pg-promise")({ noWarnings: true });
+    const db = { none: async () => { throw new Error("sent"); }, any: async () => { throw new Error("sent"); } };
+    guardPg(db);
+    note_systems(["SME00000", "SME00000", "x' OR 1=1", 7, `${MARK}`]);
+    await db.none("INSERT INTO mag.philips_mri_json(capture_time, system_id, monitoring_data) VALUES($1, $2, $3)",
+      ["2026-12-28T00:00:00.000-05:00", "SME00000", { monitor_Spikes_ScanName: [{ scan_name: PAYLOAD_ID }] }]);
+    const cs = new pgp.helpers.ColumnSet(["system_id", "description"], { table: { table: "philips_mri_rmmu_magnet", schema: "mag" } });
+    await db.any(pgp.helpers.insert([{ system_id: "SME00000", description: `seen on ${PAYLOAD_ID}` }], cs));
+  });
+  const { systems_of } = require("../dry_run");
+  assert.ok(!trace.includes(PAYLOAD_ID), trace);
+  assert.ok(!trace.includes(MARK), trace);
+  assert.deepStrictEqual(trace.split("\n").filter((l) => l.startsWith("-- systems:")), ["-- systems: SME00000"]);
+  assert.deepStrictEqual(systems_of(trace), ["SME00000"]);
+  assert.deepStrictEqual(systems_of(`-- [pg.none] ${PAYLOAD_ID} INSERT\n-- sql: x ${PAYLOAD_ID}\n-- systems: SME00001 bad SME0000x\nINSERT ${PAYLOAD_ID}`), ["SME00001"]);
+});
+
+test("note_systems outside a dry run writes nothing", () => {
+  const keep = process.env.DRY_RUN;
+  delete process.env.DRY_RUN;
+  try {
+    const before = fs.existsSync(path.join(DIR, "dry_run_output")) ? fs.readdirSync(path.join(DIR, "dry_run_output")).map((f) => fs.readFileSync(path.join(DIR, "dry_run_output", f), "utf8")).join("") : "";
+    require("../dry_run").note_systems(["SME00002"]);
+    const after = fs.existsSync(path.join(DIR, "dry_run_output")) ? fs.readdirSync(path.join(DIR, "dry_run_output")).map((f) => fs.readFileSync(path.join(DIR, "dry_run_output", f), "utf8")).join("") : "";
+    assert.strictEqual(after, before);
+    assert.ok(!after.includes("SME00002"));
+  } finally {
+    if (keep !== undefined) process.env.DRY_RUN = keep;
+  }
 });
