@@ -10,8 +10,10 @@ days, read-only coverage / capabilities / inventory; local PG check clean. **Cod
 fixed** (§9.10, 2026-12-29: 1 P1, 8 P2, 2 P3; the monitor reads by byte position, the generation pin). **Codex
 round 5 fixed** (§9.11, 2026-12-29: 1 P1, 6 P2, 2 P3; complete monitor lines only, atomic line + mark). **Codex round
 6 fixed** (§9.12, 2026-12-29: 1 P1, 6 P2, 1 P3; the conditional checkpoint, a failed mark replays the file, the
-aggregate path fails closed). Next: Codex round 7 (`REVIEW-MRI-ROUND7-HANDOFF.md`, the round-6 fixes only), then the
-prod rollout, then MRI-4 findings (groundwork: `~/philips_mri_evidence/mri4/`).
+aggregate path fails closed). **Codex round 7
+fixed** (§9.13, 2026-12-30: 1 P1, 4 P2, 4 P3; one trusted boundary, the mark, and replay from the cached time
+otherwise). Next: Codex round 8 (`REVIEW-MRI-ROUND8-HANDOFF.md`, the round-7 changes only), then the prod rollout,
+then MRI-4 findings (groundwork: `~/philips_mri_evidence/mri4/`).
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -928,6 +930,38 @@ has been mis-attributed yet.
 a failed mark replays the whole file (duplicate rows in `mag.philips_mri_json`; the display aggregates are recomputed from the replayed batch);
 a checkpoint lost to a concurrent writer re-reads; Lua scripting must be available on the Redis server (standard since
 2.6).
+
+### 9.13 Codex review round 7 (`REVIEW-MRI-ROUND7-CODEX.md`, 1 P1 / 4 P2 / 4 P3): what changed, 2026-12-30
+
+6 of the 8 round-6 findings closed; the 9 new ones, all accepted. The cutover heuristics of §9.12 rule (3) are gone:
+**the mark is the only boundary trusted.** Without one, the read starts at the first complete line whose device time
+is at or after the cached line's time (every reading at that time is read again). A mark that fails is reset before
+anything is parsed. The §9.12 rows for P2-2 and P2-4 are replaced by the rows here.
+
+| Finding | Change |
+|---|---|
+| **P1-1** the dry-run trace wrote preformatted SQL (the RMMU job's `pgp.helpers.insert`, values inline) | `recordPg` writes no SQL text: the method, operation and table, row estimate (the header `tooling/parity_check.js` reads), the statement's length, the parameters' shape, and the `SME` ids it touches (parity_check counts prod rows for those). Test with the real `pgp.helpers.insert` |
+| **P2-1** a position proven wrong could become valid again (a zero-row, failed-aggregate or failed-reset capture kept it) | A failed or unusable mark is replaced by the reset mark **before parsing**, conditionally; the capture's checkpoint then expects the reset pair. A reset that is not written skips the file this run (logged), so the job never reads past a mark it could not retire. The idle reset of §9.12 is gone (covered) |
+| **P2-2** both legacy boundaries (first equal line, last time match) could acknowledge unread rows | No mark: from the first complete line at or after the cached time to the end (`monitor_read.js` `time_key`, `from_time`; both device time forms, compared within a form; another form counts as after). No idle checkpoint and no verified boundary: the first stored read writes the mark. No time in the cached line: the whole file. At cutover this re-reads each file's last reading (one duplicate per file) |
+| **P2-3** a zero-row aggregate UPDATE advanced both checkpoints; the per-capture lookup and the completion update matched other systems | The lookup and the `process_success` update are scoped to this system and capture; every UPDATE in the helpers must change a row (`update_one`; a dry run's DRY_RUN result is taken as done) |
+| **P2-4** a failed `process_success` update left Redis ahead | `type_1` marks the JSON row processed **before** the checkpoints; a failure there throws, and the next capture re-reads |
+| **P3-1** the conditional write could not tell an absent key from an empty one | `expect` keeps `null` for an absent key; the script and the arguments encode presence (`"0"`, `"1" + value`) |
+| **P3-2** an inherited `prepareStackTrace` supplied frames; a deleted limit came back | An absent own hook is shadowed by an own undefined during the capture; absent own properties (hook, limit) are absent again afterwards; a non-configurable writable limit is assigned, not redefined |
+| **P3-3** `get_redis_line(file)` threw on a valid mark with no time in the line | Returns null |
+| **P3-4** a raw `sendCommand` EVAL recorded its script as a key | Raw commands are recorded as the name and each argument's length |
+
+**Checks:**
+- All 41 test files pass (the reader, helper, cache, aggregate, dry-run and sanitizer suites extended with each of the
+  round-7 inputs).
+- **Real Redis** (`~/philips_mri_evidence/mri2/review7/redis_cas.js`): the round-6 cases with presence-encoded
+  expectations, plus an empty mark against an absent one.
+- Round-7 mutations: **22 of 22 caught** (`review7/mutate.js`; two by the real-Redis check).
+- No insight code changed; the PG14 rehearsal stands as in §9.11.
+
+**Accepted, not changed:** the cutover re-reads each file's last reading; a failed or unusable mark replays the whole
+file; a file whose failed mark cannot be reset waits for the next run; a key of another type under the mark name reads
+as absent and makes every checkpoint fail (logged each run) until it is removed; readings older than the cached time
+placed before it in a replaced file are not read (the device writes in time order).
 
 ---
 
