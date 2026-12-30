@@ -38,7 +38,7 @@ for (const m of ["reject", "quit", "connect"]) {
   test(`${m}: cas_monitor_line logs the length only, returns "failed", no second throw`, async () => {
     mode = m; quits.length = 0;
     const r = run();
-    assert.strictEqual(await H.cas_monitor_line("SME00000", "f.dat", { line: LINE, mark: "" }, LINE, { pos: 9, start: 3, h: "ab" }, r), "failed");
+    assert.strictEqual(await H.cas_monitor_line("SME00000", "f.dat", { line: LINE, mark: "" }, LINE, { pos: 9, start: 3, h: "ab", p: "pp" }, r), "failed");
     const s = JSON.stringify(r.log_events);
     assert.ok(!s.includes(MARK), "the cached line, the message or the arguments reached the log");
     assert.ok(!s.includes("192.0.2.10"));
@@ -79,8 +79,8 @@ test("round 6 P2-3 / P2-5: the checkpoint is one conditional write of both keys 
   await with_client(c, async (H2) => {
     const r = run();
     const expect = { line: "old line", mark: '{"pos":1,"start":0,"h":"old"}' };
-    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", expect, LINE, { pos: 120, start: 80, h: "abcd" }, r), "ok");
-    assert.deepStrictEqual(Object.fromEntries(c.store), { "SME00000.f.dat": LINE, "SME00000.f.dat.pos": '{"pos":120,"start":80,"h":"abcd"}' });
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", expect, LINE, { pos: 120, start: 80, h: "abcd", p: "pp" }, r), "ok");
+    assert.deepStrictEqual(Object.fromEntries(c.store), { "SME00000.f.dat": LINE, "SME00000.f.dat.pos": '{"pos":120,"start":80,"h":"abcd","p":"pp"}' });
     assert.deepStrictEqual(r.log_events, []);
     assert.match(H2.CAS, /redis\.call\('MSET', KEYS\[1\], ARGV\[3\], KEYS\[2\], ARGV\[4\]\)/);
     assert.strictEqual((H2.CAS.match(/redis\.call\('(SET|DEL|MSET)'/g) || []).length, 1, "one write command");
@@ -93,7 +93,7 @@ test("round 6 P2-3: a cache that changed since it was read (an overtaking writer
   await with_client(c, async (H2) => {
     const r = run();
     for (const expect of [{ line: "old line", mark: "" }, { line: "newer line", mark: "" }, { line: "newer line", mark: '{"pos":1}' }]) {
-      assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", expect, `${LINE}`, { pos: 120, start: 80, h: "abcd" }, r), "changed");
+      assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", expect, `${LINE}`, { pos: 120, start: 80, h: "abcd", p: "pp" }, r), "changed");
     }
     assert.deepStrictEqual(Object.fromEntries(c.store), before);
     assert.strictEqual(r.log_events.length, 3);
@@ -107,8 +107,8 @@ test("round 6 P2-5: a rejected write changes neither key and is \"failed\"; no l
   c.hooks.fail_eval = 1;
   await with_client(c, async (H2) => {
     const r = run();
-    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, LINE, { pos: 120, start: 80, h: "abcd" }, r), "failed");
-    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, "", { pos: 1, start: 0, h: "x" }, r), "failed");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, LINE, { pos: 120, start: 80, h: "abcd", p: "pp" }, r), "failed");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, "", { pos: 1, start: 0, h: "x", p: "pp" }, r), "failed");
     assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, LINE, null, r), "failed");
     assert.deepStrictEqual(Object.fromEntries(c.store), before);
     assert.strictEqual(c.evals, 1);
@@ -157,10 +157,28 @@ test("round 7 P3-1: an absent key and an empty one differ in the conditional wri
   const c = fake_redis(new Map([["SME00000.f.dat", "old line"], ["SME00000.f.dat.pos", ""]]));
   await with_client(c, async (H2) => {
     const r = run();
-    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, LINE, { pos: 9, start: 0, h: "ab" }, r), "changed");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: null }, LINE, { pos: 9, start: 0, h: "ab", p: "pp" }, r), "changed");
     assert.strictEqual(c.store.get("SME00000.f.dat"), "old line");
-    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: "" }, LINE, { pos: 9, start: 0, h: "ab" }, r), "ok");
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: "old line", mark: "" }, LINE, { pos: 9, start: 0, h: "ab", p: "pp" }, r), "ok");
     assert.deepStrictEqual([H2.enc(null), H2.enc(""), H2.enc("x")], ["0", "1", "1x"]);
     assert.match(H2.CAS, /local function enc\(v\) if v then return '1' \.\. v end return '0' end/);
+  });
+});
+
+test("round 9 P3-1: the exported writer refuses a mark it could not read back (no EVAL, neither key written)", async () => {
+  const c = fake_redis();
+  let evals = 0;
+  const client = { ...c, eval: async (...a) => { evals++; return c.eval(...a); } };
+  await with_client(client, async (H2) => {
+    const r = run();
+    const ok = { pos: 9, start: 0, h: "ab", p: "pp" };
+    for (const bad of [{ pos: 9, start: 0, h: "ab" }, { ...ok, p: "" }, { ...ok, h: "" }, { ...ok, h: 7 }, { ...ok, pos: 0 }, { ...ok, start: -1 },
+      { ...ok, start: 9 }, { ...ok, pos: 9.5 }, { ...ok, start: "0" }]) {
+      assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: null, mark: null }, LINE, bad, r), "failed", JSON.stringify(bad));
+    }
+    assert.deepStrictEqual([evals, c.store.size], [0, 0]);
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", { line: null, mark: null }, LINE, ok, r), "ok");
+    const back = await H2.getRedisLine("SME00000", "f.dat", r, true);
+    assert.deepStrictEqual(back.mark, ok, "what is written reads back as a mark");
   });
 });
