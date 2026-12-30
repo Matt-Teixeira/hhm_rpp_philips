@@ -149,7 +149,15 @@ function guardPg(db) {
     const original = db[method];
     if (typeof original !== "function") continue;
     db[method] = function (q, values, ...rest) {
-      if (["task", "taskIf", "tx", "txIf", "connect", "stream", "map", "each"].includes(method)) {
+      if (["tx", "task"].includes(method)) {
+        // The callback runs against this guarded object: its writes are recorded and skipped, its reads go to the
+        // pool (not one transaction: nothing is written, so there is nothing to keep atomic). logcurrent and STT
+        // insert inside db.tx (Codex MRI round 1 P3.1); refusing it made a dry run fail where the live run inserts.
+        const cb = typeof q === "function" ? q : values;
+        if (typeof cb !== "function") throw new Error(`DRY_RUN: db.${method}() without a callback`);
+        return Promise.resolve().then(() => cb.call(db, db));
+      }
+      if (["taskIf", "txIf", "connect", "stream", "map", "each"].includes(method)) {
         // Not used by this app; refuse rather than guess what they do.
         throw new Error(`DRY_RUN: db.${method}() is not supported in dry-run mode`);
       }

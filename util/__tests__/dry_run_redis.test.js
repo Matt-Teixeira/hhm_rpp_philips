@@ -150,3 +150,25 @@ test("DRY_RUN trace: line breaks inside a key or a path are escaped; parity sees
   assert.ok(!trace.split("\n").some((l) => l.startsWith("-- run-systems v1: SME00008")), trace);
   assert.match(trace, /x\\n-- run-systems v1: SME00008\\r\\n\.dat\\u2028/);
 });
+
+// logcurrent and STT insert inside db.tx (Codex MRI round 1 P3.1). The dry run refused db.tx, so a smoke test on prod
+// logged an error where the live run inserts (2026-12-30). The callback now runs against the guarded db.
+test("DRY_RUN postgres: db.tx / db.task run the callback against the guarded db: writes recorded, reads pass, nothing sent", async () => {
+  const sent = [];
+  const trace = await in_dry_run(async () => {
+    const { guardPg } = require("../dry_run");
+    const db = { none: async (q) => { sent.push(q); }, any: async (q) => { sent.push(q); return [{ n: 1 }]; }, tx: async () => { throw new Error("real tx"); }, task: async () => { throw new Error("real task"); }, txIf: async () => {} };
+    guardPg(db);
+    const r = await db.tx(async (t) => {
+      await t.none("INSERT INTO log.philips_mri_logcurrent(system_id, message) VALUES ('SME00000', 'x')");
+      return t.any("SELECT 1");
+    });
+    assert.deepStrictEqual(r, [{ n: 1 }]);
+    assert.strictEqual(await db.task("tag", async (t) => t.none("UPDATE t SET a = 1")), null);
+    await assert.rejects(() => db.tx(async () => { throw new Error("inner"); }), /inner/);
+    assert.throws(() => db.txIf(async () => {}), /not supported/);
+  });
+  assert.deepStrictEqual(sent, ["SELECT 1"], "only the read reached the database");
+  assert.match(trace, /-- \[pg\.none\] INSERT log\.philips_mri_logcurrent/);
+  assert.match(trace, /-- \[pg\.none\] UPDATE t/);
+});
