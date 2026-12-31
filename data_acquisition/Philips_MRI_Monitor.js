@@ -135,12 +135,14 @@ class PHILIPS_MRI_MONITORING {
     }
 
     if (!with_line) return matched_last_line ? matched_last_line[0] : null; // round 7 P3-3: a valid mark, no time
-    return { anchor: matched_last_line ? matched_last_line[0] : null, line, mark: valid ? { pos: m.pos, start: m.start, p: m.p } : null, mark_state, expect };
+    const mark = valid ? (m.w !== undefined ? { pos: m.pos, start: m.start, p: m.p, w: m.w, wn: m.wn } : { pos: m.pos, start: m.start, p: m.p }) : null;
+    return { anchor: matched_last_line ? matched_last_line[0] : null, line, mark, mark_state, expect };
   }
 
   // The checkpoint after the rows of a read are stored: the line, with its bytes (start / pos) and the hash of the
   // file's bytes before pos (prefix) as its mark, written only if the cache still holds `expect` (get_redis_line). -> "ok" | "changed" | "failed" (redis/philips_monitoring.js)
-  async update_redis_monitor_line(file_name, line, pos, start, expect, prefix) {
+  // tail: { w, wn } of the read (monitor_read.js), stored with the mark so a trimmed file resumes after it; optional.
+  async update_redis_monitor_line(file_name, line, pos, start, expect, prefix, tail = null) {
     line = strip_nul(line);
     let note = {
       job_id: this.job_id,
@@ -158,7 +160,9 @@ class PHILIPS_MRI_MONITORING {
         null
       );
       if (!(Number.isSafeInteger(pos) && Number.isSafeInteger(start) && pos > start && start >= 0 && typeof prefix === "string" && prefix !== "")) return "failed";
-      return await cas_monitor_line(this.sme, file_name, expect, line, { pos, start, h: line_hash(line), p: prefix }, this.run_log);
+      const mark = { pos, start, h: line_hash(line), p: prefix };
+      if (tail && typeof tail.w === "string" && Number.isSafeInteger(tail.wn)) Object.assign(mark, { w: tail.w, wn: tail.wn });
+      return await cas_monitor_line(this.sme, file_name, expect, line, mark, this.run_log);
     } catch (error) {
       await addLogEvent(
         E,
@@ -208,6 +212,18 @@ class PHILIPS_MRI_MONITORING {
           det,
           { job_id: this.job_id, sme: this.sme, file: complete_file_path, mode: read.mode,
             message: "Cached position does not hold (replaced, truncated or rewritten): reading the whole file" },
+          null
+        );
+      } else if (read.mode === "moved") {
+        // The device rewrote the file without its oldest lines (every night, 2026-12-31): the read resumes after the
+        // tail of the last read, found in the new bytes.
+        await addLogEvent(
+          I,
+          this.run_log,
+          "PHILIPS_MRI_MONITORING: get_monitor_delta",
+          det,
+          { job_id: this.job_id, sme: this.sme, file: complete_file_path, mode: read.mode,
+            message: "File rewritten (oldest lines dropped): reading after the last read lines" },
           null
         );
       } else if (read.mode === "lost") {

@@ -51,7 +51,7 @@ async function type_1(System, directory) {
         // conditional on the pair each read must replace (Codex MRI round 6 P2-3, P2-5); a checkpoint not written
         // leaves the previous one, and the next capture re-reads (duplicates, never a skip)
         for (const c of redis_cache) {
-          const r = await System.update_redis_monitor_line(c.file_name, c.line, c.pos, c.start, c.expect, c.prefix);
+          const r = await System.update_redis_monitor_line(c.file_name, c.line, c.pos, c.start, c.expect, c.prefix, c.tail);
           if (r !== "ok") {
             await addLogEvent(W, System.run_log, "type_1", det,
               { ...note, file: c.file_name, result: r, message: "Monitor checkpoint not written: the next capture re-reads" }, null);

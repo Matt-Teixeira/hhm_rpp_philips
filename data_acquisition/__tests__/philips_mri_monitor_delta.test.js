@@ -445,3 +445,96 @@ test("update_redis_monitor_line: { pos, start, h, p } with the line, conditional
   assert.strictEqual(await m.update_redis_monitor_line("u.dat", L("21:21:00", 2), 80, 41, now, null), "failed");
   assert.strictEqual(R.store.get(KEY("u.dat")), L("21:21:00", 1));
 });
+
+// 2026-12-31, prod: every night the device rewrites each monitor file without its oldest day (a 6-line header, then a
+// rolling window of readings), so the prefix hash failed daily and the whole file was replayed (~1.1 M duplicate
+// readings a day). The mark now also carries its tail (the last 16 complete lines up to pos); a rewritten file
+// resumes after the tail's first copy.
+const HEADER = ["System Reference Number  : 00000", "Hospital name            : TEST", "SW Release               : 0.0", "Filename                 : X", "Date                     : 30-Dec-2026", "------------------------------"];
+const D = (day, i) => `2026-12-${String(day).padStart(2, "0")}${T}${String(10 + (i % 14)).padStart(2, "0")}:00:${String(i % 60).padStart(2, "0")}${T}0${T}${day * 100 + i}`;
+const day_lines = (day, n) => Array.from({ length: n }, (_, i) => D(day, i));
+const ckpt = (f, r) => mon().update_redis_monitor_line(f, r.line, r.pos, r.start, r.expect, r.prefix, r.tail);
+async function first_read(name, text) {
+  R = fake_redis();
+  const p = file(name, text);
+  const r = await mon().get_monitor_delta(p, await cache(name), name);
+  r.expect = (await cache(name)).expect;
+  assert.strictEqual(await ckpt(name, r), "ok");
+  return p;
+}
+
+test("trimmed nightly: the oldest day dropped (header kept or changed): the read resumes after the last read lines", async () => {
+  for (const header of [HEADER, [...HEADER.slice(0, 4), "Date                     : 31-Dec-2026", HEADER[5]]]) {
+    const p = await first_read("trim.dat", lines([...HEADER, ...day_lines(28, 30), ...day_lines(29, 30), ...day_lines(30, 30)]));
+    const m = stored_mark("trim.dat");
+    assert.ok(/^[0-9a-f]{32}$/.test(m.w) && m.wn > 0, "the mark carries its tail");
+    file("trim.dat", lines([...header, ...day_lines(29, 30), ...day_lines(30, 30), ...day_lines(31, 5)]));
+    logs.length = 0;
+    const r = await mon().get_monitor_delta(p, await cache("trim.dat"), "trim.dat");
+    assert.deepStrictEqual([r.mode, r.mark_failed, body(r)], ["moved", false, day_lines(31, 5)]);
+    assert.ok(logs.some((l) => /File rewritten/.test(l.note.message || "")) && !logs.some((l) => l.type === W));
+    r.expect = (await cache("trim.dat")).expect;
+    assert.strictEqual(await ckpt("trim.dat", r), "ok");
+    fs.appendFileSync(p, lines(day_lines(31, 7).slice(5)));
+    const n = await mon().get_monitor_delta(p, await cache("trim.dat"), "trim.dat");
+    assert.deepStrictEqual([n.mode, body(n)], ["mark", day_lines(31, 7).slice(5)], "the replaced mark holds again");
+  }
+});
+
+test("trimmed nightly: no new lines yet, then appended: nothing skipped, nothing re-read", async () => {
+  const p = await first_read("trim2.dat", lines([...HEADER, ...day_lines(28, 20), ...day_lines(29, 20)]));
+  file("trim2.dat", lines([...HEADER, ...day_lines(29, 20)]));
+  assert.strictEqual(await mon().get_monitor_delta(p, await cache("trim2.dat"), "trim2.dat"), null, "the moved read has nothing new");
+  fs.appendFileSync(p, lines(day_lines(30, 3)));
+  const r = await mon().get_monitor_delta(p, await cache("trim2.dat"), "trim2.dat");
+  assert.deepStrictEqual([r.mode, body(r)], ["moved", day_lines(30, 3)]);
+});
+
+test("trimmed into the tail, a tail line changed, or a mark without a tail: the whole file (duplicates, never a skip)", async () => {
+  // only 10 of the 16 tail lines left
+  let p = await first_read("t3.dat", lines([...HEADER, ...day_lines(28, 30)]));
+  file("t3.dat", lines([...HEADER, ...day_lines(28, 30).slice(20), ...day_lines(29, 2)]));
+  let r = await mon().get_monitor_delta(p, await cache("t3.dat"), "t3.dat");
+  assert.deepStrictEqual([r.mode, r.mark_failed, body(r).length], ["lost", true, HEADER.length + 12]);
+  // a reading inside the tail rewritten (same length)
+  p = await first_read("t4.dat", lines([...HEADER, ...day_lines(28, 30)]));
+  const changed = day_lines(28, 30); changed[25] = changed[25].slice(0, -1) + (changed[25].endsWith("9") ? "8" : "9");
+  file("t4.dat", lines([...HEADER, ...changed, ...day_lines(29, 2)]));
+  r = await mon().get_monitor_delta(p, await cache("t4.dat"), "t4.dat");
+  assert.deepStrictEqual([r.mode, body(r).length], ["lost", HEADER.length + 32]);
+  // a mark written before the tail existed
+  p = await first_read("t5.dat", lines([...HEADER, ...day_lines(28, 30)]));
+  const old = stored_mark("t5.dat"); delete old.w; delete old.wn;
+  R.store.set(`${KEY("t5.dat")}.pos`, JSON.stringify(old));
+  file("t5.dat", lines([...HEADER, ...day_lines(28, 30).slice(1), ...day_lines(29, 2)]));
+  r = await mon().get_monitor_delta(p, await cache("t5.dat"), "t5.dat");
+  assert.deepStrictEqual([r.mode, body(r).length], ["lost", HEADER.length + 31]);
+});
+
+test("the tail twice in the file: the read starts after the FIRST copy (re-reads, never skips)", async () => {
+  const block = day_lines(28, 20);
+  const p = await first_read("t6.dat", lines([...HEADER, ...block]));
+  file("t6.dat", lines([...HEADER.slice(1), ...block, ...day_lines(29, 3), ...block, ...day_lines(29, 4).slice(3)]));
+  const r = await mon().get_monitor_delta(p, await cache("t6.dat"), "t6.dat");
+  assert.deepStrictEqual([r.mode, body(r)], ["moved", [...day_lines(29, 3), ...block, day_lines(29, 4)[3]]]);
+});
+
+test("tail_of: the last 16 lines, from the file start in a short file; 64 KiB cap; a line longer than the cap alone", async () => {
+  const { tail_of, find_tail, prefix_hash: ph } = require("../monitor_read");
+  const buf = Buffer.from(lines(day_lines(28, 40)));
+  const bytes = async (x, y) => buf.subarray(x, y);
+  const last_start = buf.lastIndexOf(0x0a, buf.length - 2) + 1;
+  const t = await tail_of(bytes, last_start, buf.length);
+  assert.strictEqual(buf.subarray(buf.length - t.wn).toString(), lines(day_lines(28, 40).slice(24)));
+  assert.strictEqual(t.w, ph(buf.subarray(buf.length - t.wn)));
+  assert.strictEqual(find_tail(buf, day_lines(28, 40)[39], t.w, t.wn), buf.length);
+  const short = Buffer.from(lines(day_lines(28, 5)));
+  const ts = await tail_of(async (x, y) => short.subarray(x, y), short.lastIndexOf(0x0a, short.length - 2) + 1, short.length);
+  assert.strictEqual(ts.wn, short.length, "fewer than 16 lines: from the start of the file");
+  const wide = Buffer.from(lines(Array.from({ length: 20 }, (_, i) => `${D(28, i)}${T}${"x".repeat(5000)}`)));
+  const tw = await tail_of(async (x, y) => wide.subarray(x, y), wide.lastIndexOf(0x0a, wide.length - 2) + 1, wide.length);
+  assert.ok(tw.wn <= 64 * 1024 && wide[wide.length - tw.wn - 1] === 0x0a, "capped at 64 KiB, on a line start");
+  const huge = Buffer.from(lines([D(28, 1), `${D(28, 2)}${T}${"y".repeat(70000)}`]));
+  const th = await tail_of(async (x, y) => huge.subarray(x, y), huge.indexOf(0x0a) + 1, huge.length);
+  assert.strictEqual(th.wn, huge.length - huge.indexOf(0x0a) - 1, "one line longer than the cap: that line");
+});

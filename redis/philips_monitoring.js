@@ -27,8 +27,9 @@ function parse_mark(raw) {
   if (typeof raw !== "string") return null;
   try {
     const m = JSON.parse(raw);
-    return m && typeof m === "object" && Number.isSafeInteger(m.pos) && Number.isSafeInteger(m.start) && typeof m.h === "string" && typeof m.p === "string"
-      ? { pos: m.pos, start: m.start, h: m.h, p: m.p } : null;
+    if (!(m && typeof m === "object" && Number.isSafeInteger(m.pos) && Number.isSafeInteger(m.start) && typeof m.h === "string" && typeof m.p === "string")) return null;
+    // the tail { w, wn } is optional (marks written before 2026-12-31 have none): kept only when well formed
+    return has_tail(m) ? { pos: m.pos, start: m.start, h: m.h, p: m.p, w: m.w, wn: m.wn } : { pos: m.pos, start: m.start, h: m.h, p: m.p };
   } catch (_) {
     return null;
   }
@@ -81,7 +82,7 @@ async function cas_monitor_line(sme, file, expect, line, mark, run_log) {
   const note = { sme, file, line_length: typeof line === "string" ? line.length : null };
   // round 10 P3-1: every field is read once, into a private copy, and the arguments are built from that copy before
   // the first await (a caller's object, or a getter, changing later cannot reach the script)
-  const snap = mark ? { pos: mark.pos, start: mark.start, h: mark.h, p: mark.p } : null;
+  const snap = mark ? { pos: mark.pos, start: mark.start, h: mark.h, p: mark.p, w: mark.w, wn: mark.wn } : null;
   if (typeof line !== "string" || line === "" || !complete_mark(snap) || !expect) return "failed";
   const args = [enc(expect.line), enc(expect.mark), line, mark_value(snap)]; // enc copies a Buffer's bytes
   let redisClient = null;
@@ -101,9 +102,13 @@ async function cas_monitor_line(sme, file, expect, line, mark, run_log) {
 }
 
 // a mark parse_mark reads back as written (round 9 P3-1: a mark without p was written, then read as bad)
+// (a tail, when given, must be well formed and cover at least the cached line)
+const has_tail = (m) => typeof m.w === "string" && /^[0-9a-f]{32}$/.test(m.w) && Number.isSafeInteger(m.wn) && m.wn > 0 && m.wn <= m.pos;
 const complete_mark = (m) => !!m && Number.isSafeInteger(m.pos) && Number.isSafeInteger(m.start) && m.start >= 0 && m.pos > m.start &&
-  typeof m.h === "string" && m.h !== "" && typeof m.p === "string" && m.p !== "";
-const mark_value = (mark) => JSON.stringify({ pos: mark.pos, start: mark.start, h: mark.h, p: mark.p });
+  typeof m.h === "string" && m.h !== "" && typeof m.p === "string" && m.p !== "" &&
+  ((m.w === undefined && m.wn === undefined) || (has_tail(m) && m.wn >= m.pos - m.start));
+const mark_value = (mark) =>
+  JSON.stringify(mark.w === undefined ? { pos: mark.pos, start: mark.start, h: mark.h, p: mark.p } : { pos: mark.pos, start: mark.start, h: mark.h, p: mark.p, w: mark.w, wn: mark.wn });
 
 // The RMMU file name is the cached VALUE: notes carry the key's parts only (Codex MRI round 4 P3.1).
 async function update_redis_last_file(sme, file, rmmu_file_type, run_log) {

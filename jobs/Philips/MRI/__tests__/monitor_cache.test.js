@@ -181,3 +181,28 @@ test("end to end: overlapping dates on a file line or the cached line: every rea
     assert.strictEqual(JSON.parse(store.get(`SME00000.${FILE.file_name}.pos`)).pos, fs.statSync(f).size);
   }
 });
+
+// 2026-12-31: the device rewrites each monitor file nightly without its oldest day. Through the job: the checkpoint
+// stores the tail, and the run after the rewrite stores only the new readings.
+test("end to end: a file rewritten without its oldest day: only the new readings are stored", async () => {
+  const fs = require("fs");
+  const os = require("os");
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "pmr-trim-"));
+  fs.mkdirSync(path.join(base, "monitoring"));
+  const f = path.join(base, "monitoring", FILE.file_name);
+  const H = ["System Reference Number  : 00000", "Hospital name            : TEST", "------"];
+  const N = (d, i) => `2026-12-${d}${T}21:00:${String(i).padStart(2, "0")}${T}${d}${i}`;
+  const day = (d, n) => Array.from({ length: n }, (_, i) => N(d, i));
+  store.clear(); inserted.length = 0; cached.length = 0; agg_ok = true;
+  const values = () => inserted.flatMap((j) => j.monitor_Spikes_NoisePower.map((r) => `${r.host_date} ${r.host_time}`));
+  fs.writeFileSync(f, [...H, ...day(29, 20), ...day(30, 20)].join("\n") + "\n");
+  const m = new Monitor("job", { id: "SME00000", debian_server_path: base, monitoring_config: [] }, "run");
+  await type_1(m, [FILE]);
+  const mark = JSON.parse(store.get(`SME00000.${FILE.file_name}.pos`));
+  assert.ok(/^[0-9a-f]{32}$/.test(mark.w) && mark.wn > 0, "the job's checkpoint stores the tail");
+  const before = values().length;
+  fs.writeFileSync(f, [...H, ...day(30, 20), ...day(31, 3)].join("\n") + "\n"); // the nightly rewrite, plus 3 new
+  await type_1(m, [FILE]);
+  assert.deepStrictEqual(values().slice(before), day(31, 3).map((l) => l.split(T).slice(0, 2).join(" ")));
+  assert.strictEqual(JSON.parse(store.get(`SME00000.${FILE.file_name}.pos`)).pos, fs.statSync(f).size);
+});

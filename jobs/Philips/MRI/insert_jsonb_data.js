@@ -107,7 +107,7 @@ async function phil_mri_monitor(System, directory) {
       // The line to cache once the rows are stored: the last one of THIS read (P2.5), not the file's tail later, with
       // its bytes and prefix hash as the mark (Codex MRI round 4 P2.7, round 8 P2-2) and the cache pair it must
       // replace (round 6 P2-3).
-      if (read.line !== null) redis_cache.push({ file_name: file.file_name, line: read.line, pos: read.pos, start: read.start, prefix: read.prefix, expect: read.expect });
+      if (read.line !== null) redis_cache.push({ file_name: file.file_name, line: read.line, pos: read.pos, start: read.start, prefix: read.prefix, tail: read.tail, expect: read.expect });
     }
 
     // Skip db insert step if no new data was pushed into jsonData{}

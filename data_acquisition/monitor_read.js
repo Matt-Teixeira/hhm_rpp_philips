@@ -10,7 +10,13 @@
 //          was written after (round 8 P2-2: the prefix hash). Read from pos. The only boundary trusted: a file that was
 //          truncated, replaced, rewritten or regrown cannot satisfy an old mark, whatever happened to the cache since,
 //          unless its first pos bytes are those same bytes (then the readings in them are the ones already stored).
-//   lost   a mark that is stored but does not hold, or cannot be used: the whole file (duplicates, never a skip).
+//   moved  the mark does not hold, but its tail does (2026-12-31, prod: every night the device rewrites each monitor
+//          file without its oldest day, so the bytes before the mark change daily). The tail is the last 16 complete
+//          lines up to pos (at most 64 KiB, unless the last line alone is longer), stored as w = its hash and wn = its
+//          length. If those exact bytes, ending in the cached line and starting a line, are in the file, the read
+//          starts after their first copy: only bytes that were already read can match, so nothing unread is skipped.
+//   lost   a mark that is stored but does not hold (and no tail found), or cannot be used: the whole file
+//          (duplicates, never a skip).
 //   since  no mark at all (the old reader's cache, once, at cutover): from the first complete line whose device DATE is
 //          on or after the cached line's date, to the end (round 8 P2-1: the whole cached day; the number after a
 //          day-first date is a value in some files, not an hour). A line whose date is unknown (a date-shaped token
@@ -23,6 +29,8 @@ const crypto = require("node:crypto");
 const NL = 0x0a;
 const MAX_LINE = 16 * 1024 * 1024; // a mark spanning more than this is not a monitor line
 const CHUNK = 1024 * 1024; // prefix hashing reads this much at a time
+const TAIL_LINES = 16; // the tail: the last 16 complete lines up to the mark ...
+const TAIL_MAX = 64 * 1024; // ... at most this many bytes, unless the last line alone is longer
 
 // The device time get_redis_line matches out of a cached line (the anchor; also the test for a line to cache). The
 // day-first form takes a month of any case (round 8 P2-1: "Dec" and "DEC" both parse) or a number (round 9: a file
@@ -136,6 +144,40 @@ async function hash_prefix(fh, end) {
 }
 const prefix_hash = (buf) => prefix_digest(crypto.createHash("sha1").update(buf));
 
+// The tail ending at pos: { w, wn } for bytes [pos - wn, pos), which start a line; null if bytes are missing.
+// bytes(x, y) returns those bytes of the file as this read saw them.
+async function tail_of(bytes, start, pos) {
+  const from = Math.max(0, pos - TAIL_MAX);
+  if (start < from) {
+    const b = await bytes(start, pos);
+    return b.length === pos - start ? { w: prefix_hash(b), wn: pos - start } : null;
+  }
+  const b = await bytes(from, pos);
+  if (b.length !== pos - from) return null;
+  let ws = start - from;
+  for (let n = 1; n < TAIL_LINES && ws > 0; n++) {
+    const nl = ws >= 2 ? b.lastIndexOf(NL, ws - 2) : -1; // the newline before the previous line
+    if (nl >= 0) ws = nl + 1;
+    else if (from === 0) ws = 0; // the first line of the file
+    else break; // the previous line begins before the 64 KiB: not included
+  }
+  return { w: prefix_hash(b.subarray(ws)), wn: b.length - ws };
+}
+
+// -> the end of the first copy of the tail in buf: wn bytes that start a line, end with the cached line and its
+// newline, and hash to w; or -1
+function find_tail(buf, line, w, wn) {
+  const want = norm(line);
+  for (const l of lines_forward(buf)) {
+    const ws = l.end - wn;
+    if (ws < 0 || (ws > 0 && buf[ws - 1] !== NL)) continue;
+    if (norm(buf.subarray(l.a, l.b).toString()) !== want) continue;
+    if (prefix_hash(buf.subarray(ws, l.end)) === w) return l.end;
+  }
+  return -1;
+}
+const valid_tail = (m) => !!m && typeof m.w === "string" && /^[0-9a-f]{32}$/.test(m.w) && Number.isSafeInteger(m.wn) && m.wn > 0;
+
 // -> the prefix hash object at pos when the mark holds: bytes [start, pos) are the cached line, newline last, at the
 // start of a line, and bytes [0, pos) hash to the mark's p; else null
 async function mark_holds(fh, size, mark, line) {
@@ -153,9 +195,10 @@ async function mark_holds(fh, size, mark, line) {
 
 // cached: null or { line: null } (read the whole file), or { line, mark, mark_state }: mark_state "valid" (mark:
 // { pos, start, p }), "none" (no mark stored: the old reader's cache) or "bad" (a mark is stored but unusable).
-// -> { mode: "whole" | "mark" | "lost" | "since", mark_failed, text, line, pos, start, prefix }
+// -> { mode: "whole" | "mark" | "moved" | "lost" | "since", mark_failed, text, line, pos, start, prefix, tail }
 //    text: the unread complete lines (NULs removed); line / start / pos: the line to cache after they are stored and
-//    its bytes, prefix: the prefix hash of bytes [0, pos) (all null: no line with a device time in the read).
+//    its bytes, prefix: the prefix hash of bytes [0, pos), tail: { w, wn } (all null: no line with a device time in
+//    the read). cached.mark may carry { w, wn } (the tail of the read that wrote it).
 async function read_monitor(file_path, cached) {
   const fh = await fsp.open(file_path, "r");
   try {
@@ -173,6 +216,15 @@ async function read_monitor(file_path, cached) {
     } else if (state === "valid" || state === "bad") {
       mode = "lost";
       mark_failed = true;
+      if (state === "valid" && valid_tail(cached.mark)) {
+        buf = await read_range(fh, 0, size);
+        const q = find_tail(buf, cached.line, cached.mark.w, cached.mark.wn);
+        if (q >= 0) {
+          mode = "moved";
+          mark_failed = false;
+          begin = q;
+        }
+      }
     } else if (state === "none") {
       const since = date_key(cached.line);
       if (since === null || since.unknown) mode = "lost";
@@ -187,7 +239,14 @@ async function read_monitor(file_path, cached) {
     const region = rest.subarray(0, rest.lastIndexOf(NL) + 1); // complete lines only
     const last = last_anchor(region);
     let prefix = null;
-    if (last) prefix = held ? prefix_digest(held.update(region.subarray(0, last.end))) : prefix_hash(buf.subarray(0, begin + last.end));
+    let tail = null;
+    if (last) {
+      prefix = held ? prefix_digest(held.update(region.subarray(0, last.end))) : prefix_hash(buf.subarray(0, begin + last.end));
+      // the tail from the bytes this read saw (before begin, on a marked read: the bytes the prefix hash just proved)
+      const bytes = async (x, y) =>
+        buf ? buf.subarray(x, y) : x >= begin ? rest.subarray(x - begin, y - begin) : Buffer.concat([await read_range(fh, x, begin), rest.subarray(0, y - begin)]);
+      tail = await tail_of(bytes, begin + last.a, begin + last.end);
+    }
     return {
       mode,
       mark_failed,
@@ -196,10 +255,11 @@ async function read_monitor(file_path, cached) {
       start: last ? begin + last.a : null,
       pos: last ? begin + last.end : null,
       prefix,
+      tail,
     };
   } finally {
     await fh.close();
   }
 }
 
-module.exports = { read_monitor, line_hash, prefix_hash, norm, strip_nul, ANCHOR, last_anchor, date_key, from_date, MAX_LINE };
+module.exports = { read_monitor, line_hash, prefix_hash, tail_of, find_tail, valid_tail, TAIL_LINES, TAIL_MAX, norm, strip_nul, ANCHOR, last_anchor, date_key, from_date, MAX_LINE };

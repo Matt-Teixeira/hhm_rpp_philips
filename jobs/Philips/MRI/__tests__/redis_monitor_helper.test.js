@@ -200,3 +200,24 @@ test("round 10 P3-1: the mark is copied once before the first await: a change af
     assert.deepStrictEqual([reads, (await H2.getRedisLine("SME00000", "f.dat", r, true)).mark], [1, { pos: 20, start: 10, h: "cd", p: "pp" }]);
   });
 });
+
+test("the tail { w, wn }: kept when well formed, dropped when not (the mark stays valid); the writer refuses a malformed one", async () => {
+  const c = fake_redis();
+  await with_client(c, async (H2) => {
+    const r = run();
+    const W32 = "0123456789abcdef0123456789abcdef";
+    const base = { pos: 90, start: 80, h: "ab", p: "pp" };
+    c.store.set("SME00000.f.dat", LINE);
+    for (const [m, want] of [[{ ...base, w: W32, wn: 40 }, { ...base, w: W32, wn: 40 }], [{ ...base, w: "xyz", wn: 40 }, base], [{ ...base, w: W32, wn: 0 }, base],
+      [{ ...base, w: W32, wn: 91 }, base], [{ ...base, w: W32 }, base], [base, base]]) {
+      c.store.set("SME00000.f.dat.pos", JSON.stringify(m));
+      assert.deepStrictEqual((await H2.getRedisLine("SME00000", "f.dat", r, true)).mark, want, JSON.stringify(m));
+    }
+    const now = () => H2.getRedisLine("SME00000", "f.dat", r, true).then((g) => g.expect);
+    for (const bad of [{ w: "xyz", wn: 40 }, { w: W32 }, { wn: 40 }, { w: W32, wn: 5 }, { w: W32, wn: 91 }]) {
+      assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", await now(), LINE, { ...base, ...bad }, r), "failed", JSON.stringify(bad));
+    }
+    assert.strictEqual(await H2.cas_monitor_line("SME00000", "f.dat", await now(), LINE, { ...base, w: W32, wn: 10 }, r), "ok");
+    assert.deepStrictEqual(JSON.parse(String(c.store.get("SME00000.f.dat.pos"))), { ...base, w: W32, wn: 10 });
+  });
+});
