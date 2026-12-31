@@ -2,7 +2,7 @@ const {
   getRedisLine,
   cas_monitor_line
 } = require("../redis/philips_monitoring");
-const { read_monitor, line_hash, strip_nul, ANCHOR } = require("./monitor_read");
+const { read_monitor, line_hash, strip_nul, ANCHOR, tail_ok } = require("./monitor_read");
 const execLastMod = require("../read/exec-file_last_mod");
 const safe_error = require("../util/safe_error");
 const [addLogEvent] = require("../utils/logger/log");
@@ -161,7 +161,11 @@ class PHILIPS_MRI_MONITORING {
       );
       if (!(Number.isSafeInteger(pos) && Number.isSafeInteger(start) && pos > start && start >= 0 && typeof prefix === "string" && prefix !== "")) return "failed";
       const mark = { pos, start, h: line_hash(line), p: prefix };
-      if (tail && typeof tail.w === "string" && Number.isSafeInteger(tail.wn)) Object.assign(mark, { w: tail.w, wn: tail.wn });
+      // no tail (null / undefined): a mark without one; a tail that is given must be whole (tail review P3-3)
+      if (tail !== null && tail !== undefined) {
+        if (!tail_ok({ pos, start, w: tail.w, wn: tail.wn })) return "failed";
+        Object.assign(mark, { w: tail.w, wn: tail.wn });
+      }
       return await cas_monitor_line(this.sme, file_name, expect, line, mark, this.run_log);
     } catch (error) {
       await addLogEvent(
@@ -224,6 +228,17 @@ class PHILIPS_MRI_MONITORING {
           det,
           { job_id: this.job_id, sme: this.sme, file: complete_file_path, mode: read.mode,
             message: "File rewritten (oldest lines dropped): reading after the last read lines" },
+          null
+        );
+      } else if (read.mode === "busy") {
+        // The file shrank while it was read (rewritten during the read): nothing read; the next run reads it.
+        await addLogEvent(
+          W,
+          this.run_log,
+          "PHILIPS_MRI_MONITORING: get_monitor_delta",
+          det,
+          { job_id: this.job_id, sme: this.sme, file: complete_file_path, mode: read.mode,
+            message: "File changed during the read: read on the next run" },
           null
         );
       } else if (read.mode === "lost") {

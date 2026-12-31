@@ -3,6 +3,7 @@
 // only the key's parts and the value's length; an error goes through util/safe_error (no message, no command
 // arguments). The client is opened and closed in one scope: a failed quit is ignored, never a second throw.
 const initRedis = require(".");
+const { tail_ok } = require("../data_acquisition/monitor_read");
 const { commandOptions } = require("redis");
 const [addLogEvent] = require("../utils/logger/log");
 const safe_error = require("../util/safe_error");
@@ -102,11 +103,11 @@ async function cas_monitor_line(sme, file, expect, line, mark, run_log) {
 }
 
 // a mark parse_mark reads back as written (round 9 P3-1: a mark without p was written, then read as bad)
-// (a tail, when given, must be well formed and cover at least the cached line)
-const has_tail = (m) => typeof m.w === "string" && /^[0-9a-f]{32}$/.test(m.w) && Number.isSafeInteger(m.wn) && m.wn > 0 && m.wn <= m.pos;
+// (a tail, when given, must be well formed: monitor_read.js tail_ok, the reader's own rule)
+const has_tail = (m) => tail_ok(m);
 const complete_mark = (m) => !!m && Number.isSafeInteger(m.pos) && Number.isSafeInteger(m.start) && m.start >= 0 && m.pos > m.start &&
   typeof m.h === "string" && m.h !== "" && typeof m.p === "string" && m.p !== "" &&
-  ((m.w === undefined && m.wn === undefined) || (has_tail(m) && m.wn >= m.pos - m.start));
+  ((m.w === undefined && m.wn === undefined) || tail_ok(m));
 const mark_value = (mark) =>
   JSON.stringify(mark.w === undefined ? { pos: mark.pos, start: mark.start, h: mark.h, p: mark.p } : { pos: mark.pos, start: mark.start, h: mark.h, p: mark.p, w: mark.w, wn: mark.wn });
 

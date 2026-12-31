@@ -15,8 +15,10 @@ fixed** (§9.13, 2026-12-30: 1 P1, 4 P2, 4 P3; one trusted boundary, the mark, a
 otherwise). **Codex round 8 fixed** (§9.14, 2026-12-30: 1 P1, 2 P2, 1 P3; the mark carries a prefix hash, the
 cutover replays the cached day, the trace's systems come from the job's system list). **Codex round 9 fixed**
 (§9.15, 2026-12-30: 0 P1, 2 P2, 2 P3; a line's date must be a calendar date and its only date). **Codex round-10
-re-check fixed; review CLOSED** (§9.16, 2026-12-30: overlapping dates, the writer's mark copy). Next: the prod
-rollout, then MRI-4 findings (groundwork: `~/philips_mri_evidence/mri4/`).
+re-check fixed; review CLOSED** (§9.16, 2026-12-30: overlapping dates, the writer's mark copy). **Deployed
+2026-12-30** (migration 013 applied, grants, the new jobs from 20:54 UTC); **the nightly file rewrite** found on the
+first night and fixed (§9.17: the mark's tail; tail review fixed, P2-2 accepted). Next: deploy the §9.17 fix, then
+part 2 of the rollout (backfill, extract, derive), then MRI-4 findings (groundwork: `~/philips_mri_evidence/mri4/`).
 
 **State on 2026-12-11:** MRI-0, the first look, is drafted and read-only. Q1–Q10 (§3) are waiting for your
 answers. Nothing is built, nothing is committed, and nothing was written to prod, Redis, `/home/prod` or the
@@ -1045,6 +1047,39 @@ Round-9 P2-1 and P3-2 closed. Two still open, both fixed:
 inputs, and each is now a test. The candidate set is a superset of the parsers' date fields, so a later edge of this
 kind can only add duplicates. Further checking moves to the prod rollout: the first run's duplicates and `.pos` keys,
 the dry run and parity.
+
+### 9.17 First night on prod: the nightly file rewrite, the mark's tail, and its review (2026-12-31)
+
+**Found:** the deployed reader worked through the first night. Then, between 06:18 and 08:48 UTC, it read whole
+monitor files again: about 1.1 M duplicate readings, nothing lost. Every night the device rewrites each monitor file
+without its oldest readings: a 6-line header, then a rolling window of about 100 days or one year, cut at a time of
+day. The bytes before the mark change, so the prefix hash fails every night.
+
+**Fix (`bfb419d`):** the mark also carries its **tail**, `w` / `wn`: the last 16 complete lines up to `pos`, at most
+64 KiB unless the cached line alone is longer. A mark that does not hold, but whose tail is found in the file
+(starting a line, ending with the cached line, hash equal), resumes after the tail's first copy (mode `moved`).
+Otherwise the whole file is read, as before.
+
+Read-only replay over the 621 monitor files on the prod disk (drop the oldest day, keep the header, add 2 lines):
+**599 resume exactly**. 14 tiny files (6–14 readings) replay whole, because the tail reaches the dropped line. 8 have
+no line or only one day.
+
+**Codex tail review (`REVIEW-MRI-TAIL-CODEX.md`, 0 P1 / 2 P2 / 3 P3):**
+
+| Finding | Change |
+|---|---|
+| **P2-1** a rewrite between the check and the read of the new bytes could put an unread row into the next tail | The reader reads the file **once** (files are at most 4.2 MB on prod; the prefix hash read every byte anyway). The checks, the rows, the prefix and the tail all come from that one copy. A file that shrinks during the read is read once more; if it shrinks again, nothing is read this run (mode `busy`, noted). Test: Codex's sequence with the file rewritten behind the open handle |
+| **P2-2** a matching tail does not prove the retained lines before it (a row inserted or edited before the tail is skipped) | **Accepted.** The device's observed change is the nightly drop of the oldest lines, plus appends. Inserting or editing old readings in the middle of the window is not something it does. The old hhm_rpp reader, used for years, trusted everything after one matching line, which is weaker than a 16-line, 64 KiB hash. Verifying every retained day would need per-day hashes in every mark (hundreds per file). The alternative is replaying whole files every night |
+| **P3-1** lines that fit the 64 KiB exactly were dropped | `tail_of` includes a line that starts exactly at `pos − 64 KiB` (Codex's inputs are tests) |
+| **P3-2** the reader accepted a tail shorter than the cached line, or over the cap | One rule, `tail_ok`, for the reader, `parse_mark` and the writer: `pos − start ≤ wn ≤ pos`, and `wn ≤ 64 KiB` unless `wn` is exactly the line. A malformed stored tail is dropped, and the mark replays |
+| **P3-3** the wrapper dropped a partial tail and wrote a mark without one | A given tail must pass `tail_ok`, else `"failed"` and nothing written; `null` / absent is a mark without a tail |
+
+**Checks:** all 42 test files pass; the prod-file replay is unchanged (599 / 14 / 8); mutations 14 of 16
+(`~/philips_mri_evidence/mri2/tail/`). The 2 left are safety-equivalent: the hash covers the cached line, and a copy
+that is not at a line start holds bytes already read.
+
+**Accepted:** P2-2 as above. Tiny files replay whole every night (about 10 lines each). A mark written before the tail
+existed replays once at its file's next rewrite.
 
 ---
 

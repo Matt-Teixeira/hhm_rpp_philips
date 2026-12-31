@@ -519,22 +519,96 @@ test("the tail twice in the file: the read starts after the FIRST copy (re-reads
   assert.deepStrictEqual([r.mode, body(r)], ["moved", [...day_lines(29, 3), ...block, day_lines(29, 4)[3]]]);
 });
 
-test("tail_of: the last 16 lines, from the file start in a short file; 64 KiB cap; a line longer than the cap alone", async () => {
+test("tail_of: the last 16 lines, from the file start in a short file; 64 KiB cap; a line longer than the cap alone", () => {
   const { tail_of, find_tail, prefix_hash: ph } = require("../monitor_read");
   const buf = Buffer.from(lines(day_lines(28, 40)));
-  const bytes = async (x, y) => buf.subarray(x, y);
   const last_start = buf.lastIndexOf(0x0a, buf.length - 2) + 1;
-  const t = await tail_of(bytes, last_start, buf.length);
+  const t = tail_of(buf, last_start, buf.length);
   assert.strictEqual(buf.subarray(buf.length - t.wn).toString(), lines(day_lines(28, 40).slice(24)));
   assert.strictEqual(t.w, ph(buf.subarray(buf.length - t.wn)));
   assert.strictEqual(find_tail(buf, day_lines(28, 40)[39], t.w, t.wn), buf.length);
   const short = Buffer.from(lines(day_lines(28, 5)));
-  const ts = await tail_of(async (x, y) => short.subarray(x, y), short.lastIndexOf(0x0a, short.length - 2) + 1, short.length);
-  assert.strictEqual(ts.wn, short.length, "fewer than 16 lines: from the start of the file");
+  assert.strictEqual(tail_of(short, short.lastIndexOf(0x0a, short.length - 2) + 1, short.length).wn, short.length, "fewer than 16 lines: from the start of the file");
   const wide = Buffer.from(lines(Array.from({ length: 20 }, (_, i) => `${D(28, i)}${T}${"x".repeat(5000)}`)));
-  const tw = await tail_of(async (x, y) => wide.subarray(x, y), wide.lastIndexOf(0x0a, wide.length - 2) + 1, wide.length);
+  const tw = tail_of(wide, wide.lastIndexOf(0x0a, wide.length - 2) + 1, wide.length);
   assert.ok(tw.wn <= 64 * 1024 && wide[wide.length - tw.wn - 1] === 0x0a, "capped at 64 KiB, on a line start");
   const huge = Buffer.from(lines([D(28, 1), `${D(28, 2)}${T}${"y".repeat(70000)}`]));
-  const th = await tail_of(async (x, y) => huge.subarray(x, y), huge.indexOf(0x0a) + 1, huge.length);
-  assert.strictEqual(th.wn, huge.length - huge.indexOf(0x0a) - 1, "one line longer than the cap: that line");
+  assert.strictEqual(tail_of(huge, huge.indexOf(0x0a) + 1, huge.length).wn, huge.length - huge.indexOf(0x0a) - 1, "one line longer than the cap: that line");
+  // tail review P3-1 (Codex's inputs): lines that fit the 64 KiB exactly are included
+  const fit = Buffer.concat([Buffer.from("a\n"), Buffer.from("b".repeat(65509) + "\n"), Buffer.from("c".repeat(25) + "\n")]);
+  assert.strictEqual(tail_of(fit, 65512, 65538).wn, 65536);
+  const sixteen = Buffer.concat([Buffer.from("a\n"), ...Array.from({ length: 16 }, (_, i) => Buffer.from(String(i % 10).repeat(4095) + "\n"))]);
+  const ts = tail_of(sixteen, sixteen.length - 4096, sixteen.length);
+  assert.strictEqual(ts.wn, 16 * 4096, "16 lines, not 15");
+});
+
+// tail review P2-1: a trim between the check and the read of the new bytes could put an unread row into the next
+// tail. The reader now reads the file once; a file that shrinks during that read is read again, then left for the
+// next run if it shrinks again.
+test("tail review P2-1: a file rewritten during the read: one consistent copy is used; shrinking twice: nothing read", async () => {
+  const fsp = require("fs").promises;
+  const orig = fsp.open;
+  const D0 = `2026-12-27${T}21:00:00${T}0${T}1`;
+  const R = (i) => `2026-12-28${T}21:00:${String(i).padStart(2, "0")}${T}0${T}${100 + i}`;
+  const Rs = (a, b) => Array.from({ length: b - a + 1 }, (_, k) => R(a + k));
+  for (const times of [1, 2]) {
+    const p = await first_read("race.dat", lines([...HEADER, D0, ...Rs(1, 16)]));
+    fs.appendFileSync(p, lines(Rs(17, 18)));
+    let stats = 0;
+    fsp.open = async (...a) => {
+      const fh = await orig(...a);
+      const st = fh.stat.bind(fh);
+      fh.stat = async () => {
+        stats++;
+        // after each whole read (stat 2, 4): the device removes D0 in place, on the same open file
+        if (stats % 2 === 0 && stats / 2 <= times) {
+          const cur = fs.readFileSync(p).toString();
+          fs.writeFileSync(p, cur.replace(D0 + "\n", "").replace(R(1) + "\n", times === 2 && stats === 4 ? "" : R(1) + "\n"));
+        }
+        return st();
+      };
+      return fh;
+    };
+    let r;
+    try { r = await mon().get_monitor_delta(p, await cache("race.dat"), "race.dat"); } finally { fsp.open = orig; }
+    if (times === 1) {
+      assert.deepStrictEqual([r.mode, body(r)], ["moved", Rs(17, 18)], "the second, consistent copy: R17 and R18 read");
+      r.expect = (await cache("race.dat")).expect;
+      assert.strictEqual(await ckpt("race.dat", r), "ok");
+      fs.appendFileSync(p, lines([R(19)]));
+      const n = await mon().get_monitor_delta(p, await cache("race.dat"), "race.dat");
+      assert.deepStrictEqual([n.mode, body(n)], ["mark", [R(19)]]);
+    } else {
+      assert.strictEqual(r, null, "shrinking during both reads: nothing read this run");
+      fs.appendFileSync(p, lines([R(19)]));
+      const n = await mon().get_monitor_delta(p, await cache("race.dat"), "race.dat");
+      // the second rewrite also removed R1, part of the old tail: the whole file, R17 on included (nothing skipped)
+      assert.deepStrictEqual([n.mode, body(n).slice(-3)], ["lost", [...Rs(17, 18), R(19)]], "the next run reads R17 on");
+    }
+  }
+});
+
+test("tail review P3-2 / P3-3: one rule for a tail (covers the line, within the file, 64 KiB unless the line alone); the wrapper refuses a partial tail", async () => {
+  const { tail_ok } = require("../monitor_read");
+  const W32 = "f".repeat(32);
+  const ok = (pos, start, wn) => tail_ok({ pos, start, w: W32, wn });
+  assert.deepStrictEqual([ok(25, 0, 25), ok(25, 0, 24), ok(100, 76, 100), ok(100, 76, 101), ok(65537, 65513, 65537), ok(70000, 0, 70000), ok(70100, 100, 70000), ok(70100, 100, 65536)],
+    [true, false, true, false, false, true, true, false]);
+  // a stored mark whose tail is shorter than its line: the tail is dropped, so a failed prefix replays (Codex's input)
+  R = fake_redis();
+  const p = file("short_tail.dat", lines(["2026-12-28\t21:00:00\t0\t9", L("21:21:00", 1), L("21:21:01", 2)]));
+  R.store.set(KEY("short_tail.dat"), L("21:21:00", 1));
+  R.store.set(`${KEY("short_tail.dat")}.pos`, JSON.stringify({ pos: 25, start: 0, h: line_hash(L("21:21:00", 1)), p: "x".repeat(32), w: W32, wn: 24 }));
+  const c = await cache("short_tail.dat");
+  assert.strictEqual(c.mark.w, undefined, "the malformed tail is not kept");
+  const r = await mon().get_monitor_delta(p, c, "short_tail.dat");
+  assert.deepStrictEqual([r.mode, body(r).length], ["lost", 3]);
+  // the wrapper: no tail is fine; a partial or malformed one writes nothing
+  R = fake_redis();
+  const m = mon();
+  for (const bad of [{ w: W32 }, { wn: 24 }, { w: "xyz", wn: 24 }, { w: W32, wn: 5 }, {}]) {
+    assert.strictEqual(await m.update_redis_monitor_line("w.dat", L("21:21:00", 1), 24, 0, { line: null, mark: null }, "pp", bad), "failed", JSON.stringify(bad));
+  }
+  assert.strictEqual(R.store.size, 0);
+  assert.strictEqual(await m.update_redis_monitor_line("w.dat", L("21:21:00", 1), 24, 0, { line: null, mark: null }, "pp", null), "ok");
 });
